@@ -25,6 +25,7 @@ class PipelineConfig:
     positive_class: Any = None                 # None: ikili hedefte sıralamada son sınıf. 0 geçerli bir değerdir.
     target_labels: tuple[tuple[Any, str], ...] = ()   # ((0, "Geç kalmadı"), (1, "Geç kaldı"))
     time_col: str | None = None                # verilirse zamana göre bölme ve TimeSeriesSplit
+    group_col: str | None = None               # aynı grubun satırları ya hep train ya hep test
     locale: Literal["tr", "en"] = "tr"         # metin sayı ayırıcısı: tr → '1.234' = 1234
     fix_text_numbers: bool = True
     expand_dates: bool = True
@@ -61,3 +62,5 @@ class PipelineConfig:
             raise ValueError(f"Bilinmeyen model(ler): {sorted(unknown)}")
         if not 0 < self.drop_missing_above <= 1:
             raise ValueError("drop_missing_above (0,1] aralığında olmalı")
+        if self.time_col and self.group_col:
+            raise ValueError("time_col ve group_col birlikte kullanılamaz")
