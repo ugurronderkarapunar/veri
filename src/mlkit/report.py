@@ -37,6 +37,10 @@ def to_markdown(res: RunResult, notes: dict | None = None) -> str:
     parts = ["# mlkit raporu", "", "## Özet", _md_table(summary_table(res)), "",
              "## Model karşılaştırması (eğitim CV)", _md_table(res.cv_table.round(4)), "",
              "## Veri sağlığı"]
+    if res.ci_table is not None:
+        parts += ["", "## Belirsizlik aralıkları (test, %95)", _md_table(res.ci_table), ""]
+    if res.baseline is not None:
+        parts += ["## Basit referanslarla maliyet karşılaştırması", _md_table(res.baseline.round(2)), ""]
     parts += [f"- **{f.level}** {f.title}: {f.detail} {f.advice}".rstrip() for f in res.findings]
     notes = {k: v for k, v in (notes or {}).items() if v}
     if notes:
