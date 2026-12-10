@@ -473,12 +473,15 @@ def render_regression(df: pd.DataFrame):
         models = st.multiselect("Modeller", list(REG_MODELS), default=list(REG_MODELS))
         test_size = c1.slider("Test oranı", 0.1, 0.4, 0.2, 0.05, key="reg_ts")
         cv_folds = c2.slider("CV kat sayısı", 3, 10, 5, key="reg_cv")
+        uc = c1.number_input("Eksik tahmin maliyeti (gerçek > tahmin)", min_value=0.0, value=1.0, key="reg_uc",
+                             help="Örn. stok tükenmesi, geç teslimat. Yüksekse model biraz fazla tahmin eder.")
+        oc = c2.number_input("Fazla tahmin maliyeti (tahmin > gerçek)", min_value=0.0, value=1.0, key="reg_oc")
         go_btn = st.form_submit_button("Regresyonu eğit", type="primary")
     if not go_btn:
         return
     try:
         cfg = RegressionConfig(target=target, drop_cols=tuple(drop), models=tuple(models),
-                               test_size=test_size, cv_folds=cv_folds)
+                               test_size=test_size, cv_folds=cv_folds, under_cost=uc, over_cost=oc)
         with st.status("Modeller eğitiliyor...", expanded=True) as status:
             res = run_regression(cfg, df, progress=status.write)
             status.update(label="Eğitim tamamlandı", state="complete")
@@ -492,6 +495,8 @@ def render_regression(df: pd.DataFrame):
     c[2].metric("RMSE (test)", fmt(m["RMSE"]))
     c[3].metric("R² (test)", fmt(m["R²"]))
     c[4].metric("Basit referansa göre iyileşme", f"%{res.improvement * 100:.1f}")
+    st.info(f"Karar payı: tahminlere {res.offset:+.3f} eklendi. Asimetrik maliyet (test): karar payı öncesi {res.cost_plain:.3f}, sonrası {res.cost_adjusted:.3f}. "
+            f"Maliyet oranları eksik={res.config.under_cost}, fazla={res.config.over_cost}.")
     st.caption(f"Basit referans (medyan tahmini) MAE: {res.baseline_mae:.3f}. "
                "İyileşme negatifse model basit referanstan kötü demektir.")
     st.subheader("Model karşılaştırması (CV MAE, düşük = iyi)")
@@ -541,6 +546,8 @@ def render_forecast(df: pd.DataFrame):
         lags_txt = c1.text_input("Gecikmeler (adım, virgülle)", value="1,2,3,7")
         wins_txt = c2.text_input("Kayan ortalama pencereleri (virgülle)", value="7")
         season_txt = c3.text_input("Mevsim uzunluğu (ör. haftalık veri için 7, boş = yok)", value="7")
+        uc = c1.number_input("Eksik tahmin maliyeti (ör. stok tükenmesi)", min_value=0.0, value=1.0, key="fc_uc")
+        oc = c2.number_input("Fazla tahmin maliyeti (ör. fazla stok)", min_value=0.0, value=1.0, key="fc_oc")
         models = st.multiselect("Modeller", list(REG_MODELS), default=list(REG_MODELS), key="fc_models")
         go_btn = st.form_submit_button("Zaman serisini eğit", type="primary")
     if not go_btn:
@@ -551,7 +558,7 @@ def render_forecast(df: pd.DataFrame):
             lags=tuple(int(x) for x in lags_txt.split(",") if x.strip()),
             windows=tuple(int(x) for x in wins_txt.split(",") if x.strip()),
             seasonal_period=int(season_txt) if season_txt.strip() else None,
-            models=tuple(models))
+            models=tuple(models), under_cost=uc, over_cost=oc)
         with st.status("Model eğitiliyor...", expanded=True) as status:
             res = run_forecast(cfg, df, progress=status.write)
             status.update(label="Eğitim tamamlandı", state="complete")
@@ -565,6 +572,8 @@ def render_forecast(df: pd.DataFrame):
     c[2].metric("Naif MAE", fmt(res.naive_mae))
     c[3].metric("Naife göre iyileşme", f"%{res.improvement_vs_naive * 100:.1f}")
     c[4].metric("Sonraki değer tahmini", fmt(res.next_value), help=f"Zaman: {res.next_time}")
+    st.info(f"Karar payı: tahminlere {res.offset:+.3f} eklendi. Asimetrik maliyet (test): karar payı öncesi "
+            f"{res.cost_plain:.3f}, sonrası {res.cost_adjusted:.3f}.")
     if res.seasonal_mae is not None:
         st.caption(f"Mevsimsel naif MAE: {res.seasonal_mae:.3f}. Model bunun da üstünde olmalı.")
     p = res.predictions
