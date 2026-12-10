@@ -50,12 +50,13 @@ class RunResult:
     split_info: dict = field(default_factory=dict)
     oof_proba: np.ndarray | None = None     # eşik simülatörü için (yalnızca ikili)
     oof_y: np.ndarray | None = None
+    feature_columns: list = field(default_factory=list)   # toplu tahmin için beklenen kolonlar
 
     def display_name(self, value) -> str:
         return self.labels.get(value, str(value))
 
 
-def run(config: PipelineConfig, df: pd.DataFrame) -> RunResult:
+def run(config: PipelineConfig, df: pd.DataFrame, progress=None) -> RunResult:
     if not isinstance(config, PipelineConfig):
         raise TypeError("config bir PipelineConfig olmalı")
     findings = check_health(df, config.target, locale=config.locale, time_col=config.time_col)
@@ -69,7 +70,7 @@ def run(config: PipelineConfig, df: pd.DataFrame) -> RunResult:
     X_test = test.drop(columns=[config.target])
 
     scoring = _scoring(config, binary)
-    best_name, best_params, search, cv_table = _search(config, X_train, y_train, cv, scoring)
+    best_name, best_params, search, cv_table = _search(config, X_train, y_train, cv, scoring, progress)
     best_pipe = search.best_estimator_
 
     threshold = None
@@ -86,7 +87,7 @@ def run(config: PipelineConfig, df: pd.DataFrame) -> RunResult:
         findings=findings, cv_table=cv_table, best_model=best_name, best_params=best_params,
         threshold=threshold, test_metrics=metrics, confusion=cm, pipeline=best_pipe,
         n_train=len(train), n_test=len(test), split_info=split_info,
-        oof_proba=oof, oof_y=y_oof)
+        oof_proba=oof, oof_y=y_oof, feature_columns=list(X_train.columns))
 
 
 def _prepare(cfg: PipelineConfig, df: pd.DataFrame) -> pd.DataFrame:
@@ -159,9 +160,11 @@ def _scoring(cfg: PipelineConfig, binary: bool) -> str:
     return table[cfg.selection_metric]
 
 
-def _search(cfg, X, y, cv, scoring):
+def _search(cfg, X, y, cv, scoring, progress=None):
     rows, best = [], None
-    for name in cfg.models:
+    for i, name in enumerate(cfg.models, 1):
+        if progress:
+            progress(f"{name} eğitiliyor ({i}/{len(cfg.models)})")
         pipe = Pipeline([("prep", build_preprocessor(cfg)),
                          ("model", build_estimator(name, cfg.class_weight, cfg.seed))])
         grid = param_grid(name)
