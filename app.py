@@ -35,6 +35,7 @@ from mlkit.sample import make_sample_data
 
 NO_TIME, NO_GROUP, AUTO = "(yok)", "(yok)", "(otomatik)"
 CACHE_SIZE = 3
+APP_VERSION = "2026-12-10-b"
 UPLOAD_TYPES = ["csv", "xlsx", "xlsm", "xls"]
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CAL_LABELS = {"none": "Yok", "isotonic": "Isotonic (esnek)", "sigmoid": "Platt (sigmoid)"}
@@ -226,7 +227,7 @@ def render_results(res, notes: dict):
     st.dataframe(res.cv_table, hide_index=True)
     if res.problem_type == "binary":
         render_threshold(res)
-        if res.brier_raw is not None:
+        if getattr(res, "brier_raw", None) is not None:
             st.info(f"Kalibrasyon etkisi (Brier, düşük = iyi): kalibrasyon öncesi {res.brier_raw:.4f}, "
                     f"sonrası {res.brier:.4f}.")
     render_reliability(res)
@@ -628,6 +629,10 @@ def main():
     else:
         source = None
 
+    if st.session_state.get("app_version") != APP_VERSION:
+        for k in ("result", "cache", "history", "batch_df"):
+            st.session_state.pop(k, None)
+        st.session_state["app_version"] = APP_VERSION
     if st.session_state.get("source") != source:
         for k in ("result", "cache", "history", "batch_df"):
             st.session_state.pop(k, None)
