@@ -52,3 +52,29 @@ def choose_threshold(y_true, proba, fn_cost: float, fp_cost: float) -> Threshold
         threshold=float(row["threshold"]), expected_cost=float(row["cost"]),
         false_negatives=int(row["fn"]), false_positives=int(row["fp"]),
         recall=float(row["recall"]), precision=float(row["precision"]))
+
+
+def asymmetric_cost(y, pred, under_cost: float, over_cost: float) -> float:
+    """Regresyon/zaman serisi için karar maliyeti (satır başına ortalama).
+    Eksik tahmin (gerçek > tahmin): under_cost. Fazla tahmin (tahmin > gerçek): over_cost.
+    Örnek: stok — eksik stok satış kaybettirir (yüksek under_cost), fazla stok depo maliyeti (düşük over_cost)."""
+    y = np.asarray(y, dtype=float)
+    p = np.asarray(pred, dtype=float)
+    under = np.maximum(y - p, 0)
+    over = np.maximum(p - y, 0)
+    return float(np.mean(under_cost * under + over_cost * over))
+
+
+def decision_offset(residuals, under_cost: float, over_cost: float) -> float:
+    """Sınıflandırmadaki eşiğin sayısal karşılığı: tahminlere eklenecek 'karar payı'.
+    Artıklar = gerçek - tahmin. Beklenen maliyeti en aza indiren kayma, artıkların
+    q = under/(under+over) yüzdeliğidir (haber satıcı / newsvendor kritik oranı).
+    Eşit maliyette q = 0.5 ve kayma medyan artıktır."""
+    if under_cost < 0 or over_cost < 0 or (under_cost + over_cost) == 0:
+        raise ValueError("Maliyetler negatif olamaz ve toplamları sıfır olamaz")
+    r = np.asarray(residuals, dtype=float)
+    r = r[~np.isnan(r)]
+    if len(r) == 0:
+        return 0.0
+    q = under_cost / (under_cost + over_cost)
+    return float(np.quantile(r, q))
