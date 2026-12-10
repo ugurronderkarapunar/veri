@@ -1,25 +1,27 @@
 """Uçtan uca çalıştırma. Girdi: config + df. Çıktı: RunResult (dosya yazmaz, global değişken kullanmaz).
 
-Akış: hazırlık → bölme (rastgele stratified veya zamana göre) → model arama (yalnızca train CV)
-→ OOF ile maliyet eşiği (yalnızca train) → test'te TEK SEFER değerlendirme.
+Akış: hazırlık → bölme (rastgele stratified, zamana göre ya da gruba göre)
+→ model arama (yalnızca train CV) → OOF ile maliyet eşiği (yalnızca train)
+→ test'te TEK SEFER değerlendirme ve güvenilirlik ölçümleri.
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
-from sklearn.metrics import (accuracy_score, average_precision_score, confusion_matrix,
-                             f1_score, precision_score, recall_score, roc_auc_score)
-from sklearn.model_selection import (RandomizedSearchCV, StratifiedKFold, TimeSeriesSplit,
-                                     train_test_split)
+from sklearn.metrics import (accuracy_score, average_precision_score, brier_score_loss,
+                             confusion_matrix, f1_score, precision_score, recall_score,
+                             roc_auc_score)
+from sklearn.model_selection import (GroupKFold, GroupShuffleSplit, RandomizedSearchCV,
+                                     StratifiedKFold, TimeSeriesSplit, train_test_split)
 from sklearn.pipeline import Pipeline
 
 from .config import PipelineConfig
 from .costs import ThresholdChoice, choose_threshold
+from .evaluation import baseline_table, bootstrap_ci_table, calibration_table, permutation_table
 from .health import Finding, check_health
 from .models import build_estimator, grid_size, param_grid
 from .parsing import parse_dates
@@ -51,6 +53,12 @@ class RunResult:
     oof_proba: np.ndarray | None = None     # eşik simülatörü için (yalnızca ikili)
     oof_y: np.ndarray | None = None
     feature_columns: list = field(default_factory=list)   # toplu tahmin için beklenen kolonlar
+    # --- güvenilirlik (test üzerinde raporlama; seçim için KULLANILMAZ) ---
+    ci_table: pd.DataFrame | None = None    # metrik belirsizlik aralıkları
+    baseline: pd.DataFrame | None = None    # basit referanslarla maliyet karşılaştırması
+    brier: float | None = None              # olasılık kalitesi (düşük = iyi)
+    calibration: pd.DataFrame | None = None # kalibrasyon tablosu
+    importance: pd.DataFrame | None = None  # permütasyon önemi
 
     def display_name(self, value) -> str:
         return self.labels.get(value, str(value))
@@ -66,20 +74,24 @@ def run(config: PipelineConfig, df: pd.DataFrame, progress=None) -> RunResult:
     classes, binary = _classes(config, train[config.target])
     y_train = _encode(train[config.target], classes)
     y_test = _encode(test[config.target], classes)
-    X_train = train.drop(columns=[config.target])
-    X_test = test.drop(columns=[config.target])
+    drop = [config.target] + ([config.group_col] if config.group_col else [])
+    X_train = train.drop(columns=drop)
+    X_test = test.drop(columns=drop)
+    groups = train[config.group_col].to_numpy() if config.group_col else None
 
     scoring = _scoring(config, binary)
-    best_name, best_params, search, cv_table = _search(config, X_train, y_train, cv, scoring, progress)
+    best_name, best_params, search, cv_table = _search(
+        config, X_train, y_train, cv, scoring, groups, progress)
     best_pipe = search.best_estimator_
 
-    threshold = None
     oof = y_oof = None
+    threshold = None
     if binary:
-        oof, y_oof = _oof_proba(best_pipe, X_train, y_train, cv)
+        oof, y_oof = _oof_proba(best_pipe, X_train, y_train, cv, groups)
         threshold = choose_threshold(y_oof, oof, config.fn_cost, config.fp_cost)
 
     metrics, cm = _evaluate(best_pipe, X_test, y_test, threshold, binary, config)
+    extras = _reliability(best_pipe, X_test, y_test, threshold, binary, config)
     labels = {v: name for v, name in config.target_labels}
     return RunResult(
         config=config, problem_type="binary" if binary else "multiclass",
@@ -87,7 +99,7 @@ def run(config: PipelineConfig, df: pd.DataFrame, progress=None) -> RunResult:
         findings=findings, cv_table=cv_table, best_model=best_name, best_params=best_params,
         threshold=threshold, test_metrics=metrics, confusion=cm, pipeline=best_pipe,
         n_train=len(train), n_test=len(test), split_info=split_info,
-        oof_proba=oof, oof_y=y_oof, feature_columns=list(X_train.columns))
+        oof_proba=oof, oof_y=y_oof, feature_columns=list(X_train.columns), **extras)
 
 
 def _prepare(cfg: PipelineConfig, df: pd.DataFrame) -> pd.DataFrame:
@@ -115,6 +127,14 @@ def _split(cfg: PipelineConfig, data: pd.DataFrame):
         cv = TimeSeriesSplit(n_splits=cfg.cv_folds)
         info = {"method": "zaman", "train_end": str(parse_dates(train[cfg.time_col]).max()),
                 "test_start": str(parse_dates(test[cfg.time_col]).min())}
+    elif cfg.group_col:
+        if cfg.group_col not in data.columns:
+            raise ValueError(f"Grup kolonu yok: {cfg.group_col}")
+        splitter = GroupShuffleSplit(n_splits=1, test_size=cfg.test_size, random_state=cfg.seed)
+        tr_idx, te_idx = next(splitter.split(data, groups=data[cfg.group_col]))
+        train, test = data.iloc[tr_idx], data.iloc[te_idx]
+        cv = GroupKFold(n_splits=cfg.cv_folds)
+        info = {"method": "grup", "group_col": cfg.group_col}
     else:
         counts = data[cfg.target].value_counts()
         if counts.min() < 2:
@@ -160,7 +180,7 @@ def _scoring(cfg: PipelineConfig, binary: bool) -> str:
     return table[cfg.selection_metric]
 
 
-def _search(cfg, X, y, cv, scoring, progress=None):
+def _search(cfg, X, y, cv, scoring, groups=None, progress=None):
     rows, best = [], None
     for i, name in enumerate(cfg.models, 1):
         if progress:
@@ -171,7 +191,7 @@ def _search(cfg, X, y, cv, scoring, progress=None):
         search = RandomizedSearchCV(
             pipe, grid, n_iter=min(cfg.search_iter, grid_size(grid)), scoring=scoring,
             cv=cv, random_state=cfg.seed, refit=True, n_jobs=1, error_score="raise")
-        search.fit(X, y)
+        search.fit(X, y, groups=groups)
         rows.append({"model": name, "cv_score": float(search.best_score_),
                      "best_params": str(search.best_params_)})
         if best is None or search.best_score_ > best[1].best_score_:
@@ -181,10 +201,10 @@ def _search(cfg, X, y, cv, scoring, progress=None):
     return name, search.best_params_, search, cv_table
 
 
-def _oof_proba(pipe, X: pd.DataFrame, y: np.ndarray, cv):
+def _oof_proba(pipe, X: pd.DataFrame, y: np.ndarray, cv, groups=None):
     """Out-of-fold olasılıklar. TimeSeriesSplit tüm satırları kapsamadığı için maskeli toplanır."""
     oof = np.full(len(y), np.nan)
-    for tr, va in cv.split(X, y):
+    for tr, va in cv.split(X, y, groups):
         model = clone(pipe).fit(X.iloc[tr], y[tr])
         oof[va] = model.predict_proba(X.iloc[va])[:, 1]
     mask = ~np.isnan(oof)
@@ -218,3 +238,18 @@ def _evaluate(model, X, y, threshold, binary, cfg):
     except ValueError:
         metrics["roc_auc_ovr"] = float("nan")
     return metrics, cm
+
+
+def _reliability(model, X, y, threshold, binary, cfg) -> dict:
+    """Güvenilirlik raporu. Yalnızca test verisi üzerinde ölçülür, hiçbir seçim buna göre yapılmaz."""
+    if not binary:
+        return {"importance": permutation_table(model, X, y, "accuracy", seed=cfg.seed)}
+    proba = model.predict_proba(X)[:, 1]
+    pred = (proba >= threshold.threshold).astype(int)
+    return {
+        "ci_table": bootstrap_ci_table(y, proba, threshold.threshold, seed=cfg.seed),
+        "baseline": baseline_table(y, cfg.fn_cost, cfg.fp_cost, pred),
+        "brier": float(brier_score_loss(y, proba)),
+        "calibration": calibration_table(y, proba),
+        "importance": permutation_table(model, X, y, "roc_auc", seed=cfg.seed),
+    }
