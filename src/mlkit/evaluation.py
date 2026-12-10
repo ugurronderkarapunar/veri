@@ -1,16 +1,14 @@
-"""Güvenilirlik ölçümleri: belirsizlik aralığı, basit referanslar, kalibrasyon, değişken önemi.
-Bu ölçümler model SEÇMEK için kullanılmaz; sonucun ne kadar güvenilir olduğunu göstermek içindir."""
+"""Güvenilirlik ve açıklama ölçümleri. Bunların hiçbiri model SEÇMEK için kullanılmaz; sonucu anlamak içindir."""
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from sklearn.calibration import calibration_curve
-from sklearn.inspection import permutation_importance
 from scipy.stats import rankdata
+from sklearn.calibration import calibration_curve
+from sklearn.inspection import partial_dependence, permutation_importance
 
 
 def _fast_metrics(yb: np.ndarray, pb: np.ndarray, threshold: float):
-    """F1, recall, precision ve ROC AUC'yi numpy ile hesaplar (bootstrap'te hızlı olsun diye)."""
     pred = pb >= threshold
     tp = np.sum(pred & (yb == 1))
     fp = np.sum(pred & (yb == 0))
@@ -18,7 +16,6 @@ def _fast_metrics(yb: np.ndarray, pb: np.ndarray, threshold: float):
     precision = tp / (tp + fp) if tp + fp else 0.0
     recall = tp / (tp + fn) if tp + fn else 0.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-    # ROC AUC = Mann-Whitney U: pozitiflerin sıralama toplamından hesaplanır (bağlar ortalama sıra alır)
     ranks = rankdata(pb)
     n_pos = int(yb.sum())
     n_neg = len(yb) - n_pos
@@ -28,8 +25,7 @@ def _fast_metrics(yb: np.ndarray, pb: np.ndarray, threshold: float):
 
 def bootstrap_ci_table(y, proba, threshold, n_boot: int = 500, seed: int = 42,
                        alpha: float = 0.05) -> pd.DataFrame:
-    """Test verisini rastgele kez yeniden örnekleyip metriklerin %95 aralığını verir.
-    Aralık dar ise sonuç kararlı, geniş ise sonuç şanstan etkilenmiş olabilir."""
+    """Test verisini rastgele yeniden örnekleyip metriklerin %95 aralığını verir."""
     y = np.asarray(y).astype(int)
     p = np.asarray(proba, dtype=float)
     rng = np.random.default_rng(seed)
@@ -54,8 +50,6 @@ def bootstrap_ci_table(y, proba, threshold, n_boot: int = 500, seed: int = 42,
 
 
 def baseline_table(y, fn_cost: float, fp_cost: float, pred=None) -> pd.DataFrame:
-    """Basit referanslar: hiç uyarı vermemek, herkese uyarı vermek ve modelimiz.
-    Toplam maliyet ne kadar düşükse o yöntem o kadar iyi."""
     y = np.asarray(y).astype(int)
     n_pos = int(y.sum())
     n_neg = len(y) - n_pos
@@ -75,7 +69,6 @@ def baseline_table(y, fn_cost: float, fp_cost: float, pred=None) -> pd.DataFrame
 
 
 def calibration_table(y, proba, bins: int = 10) -> pd.DataFrame:
-    """Model '%70' dediğinde gerçekte o oranda mı pozitif çıkıyor? Eşit kalmalı."""
     frac, mean = calibration_curve(np.asarray(y).astype(int), np.asarray(proba, dtype=float),
                                    n_bins=bins, strategy="quantile")
     return pd.DataFrame({"tahmin ortalaması": np.round(mean, 3),
@@ -84,9 +77,123 @@ def calibration_table(y, proba, bins: int = 10) -> pd.DataFrame:
 
 def permutation_table(pipe, X: pd.DataFrame, y, scoring: str, n_repeats: int = 5,
                       seed: int = 42) -> pd.DataFrame:
-    """Bir kolonun değerleri karıştırılınca skor ne kadar düşüyor? Düşüş büyükse kolon önemli."""
     r = permutation_importance(pipe, X, np.asarray(y), scoring=scoring,
                                n_repeats=n_repeats, random_state=seed)
     df = pd.DataFrame({"kolon": list(X.columns), "önem": r.importances_mean,
                        "değişkenlik": r.importances_std})
     return df.sort_values("önem", ascending=False).reset_index(drop=True)
+
+
+def local_effects(pipe, row: pd.DataFrame, reference: pd.DataFrame) -> pd.DataFrame:
+    """Tek kayıt için yerel etki: her kolonu 'tipik' bir değerle (medyan / en sık) değiştirince
+    olasılık ne kadar değişiyor? Pozitif = o değer riski yukarı itiyor.
+    Not: Bu bir yaklaşımdır; SHAP gibi tam bir oyun-teorisi açıklaması değildir."""
+    base = float(pipe.predict_proba(row)[0, 1])
+    out = []
+    for col in row.columns:
+        ref = reference[col].dropna()
+        if ref.empty:
+            continue
+        typical = float(ref.median()) if pd.api.types.is_numeric_dtype(ref) else ref.mode().iloc[0]
+        r = row.copy()
+        r[col] = typical
+        p = float(pipe.predict_proba(r)[0, 1])
+        out.append({"kolon": col, "kayıt değeri": row[col].iloc[0],
+                    "tipik değer": typical, "etki (olasılık puanı)": round(base - p, 4)})
+    df = pd.DataFrame(out)
+    if df.empty:
+        return df
+    return df.reindex(df["etki (olasılık puanı)"].abs().sort_values(ascending=False).index)
+
+
+def partial_dependence_table(pipe, X: pd.DataFrame, column: str, grid: int = 20) -> pd.DataFrame:
+    """Bir sayısal değişken değiştikçe ortalama olasılığın nasıl değiştiği."""
+    if not pd.api.types.is_numeric_dtype(X[column]):
+        raise ValueError("Kısmi bağımlılık yalnızca sayısal kolonlar için")
+    data = X.dropna(subset=[column]).head(1000)
+    res = partial_dependence(pipe, data, [column], kind="average",
+                             grid_resolution=grid, response_method="predict_proba")
+    values = np.asarray(res["grid_values"][0])
+    avg = np.asarray(res["average"]).reshape(-1, len(values))[-1]
+    return pd.DataFrame({column: np.round(values, 4), "ortalama olasılık": np.round(avg, 4)})
+
+
+def subgroup_table(X: pd.DataFrame, y, proba, threshold: float, column: str,
+                   min_n: int = 30) -> pd.DataFrame:
+    """Her kategori için ayrı başarı: genel başarı iyi görünse de bir grupta çökebilir."""
+    y = np.asarray(y).astype(int)
+    pred = np.asarray(proba) >= threshold
+    groups = X[column].astype(object).where(X[column].notna(), "(boş)").astype(str).to_numpy()
+    rows = []
+    for g in pd.unique(groups):
+        m = groups == g
+        yg, pg = y[m], pred[m]
+        tp = int(np.sum(pg & (yg == 1)))
+        fp = int(np.sum(pg & (yg == 0)))
+        fn = int(np.sum(~pg & (yg == 1)))
+        recall = tp / (tp + fn) if tp + fn else np.nan
+        precision = tp / (tp + fp) if tp + fp else np.nan
+        f1 = (2 * precision * recall / (precision + recall)
+              if precision + recall and not np.isnan(precision + recall) else np.nan)
+        rows.append({"grup": g, "satır": int(m.sum()), "gerçek pozitif": int(yg.sum()),
+                     "yakalama": round(recall, 3), "isabet": round(precision, 3),
+                     "F1": round(f1, 3),
+                     "uyarı": "az örnek, güvenilmez" if m.sum() < min_n else ""})
+    return pd.DataFrame(rows).sort_values("satır", ascending=False).reset_index(drop=True)
+
+
+def psi(expected, actual, bins: int = 10) -> float:
+    """Population Stability Index: eğitim dağılımı ile yeni veri dağılımı ne kadar farklı?
+    <0.1 stabil, 0.1-0.25 dikkat, >0.25 ciddi kayma."""
+    e = np.asarray(expected, dtype=float)
+    a = np.asarray(actual, dtype=float)
+    e, a = e[~np.isnan(e)], a[~np.isnan(a)]
+    if len(e) < 2 or len(a) == 0:
+        return float("nan")
+    edges = np.unique(np.quantile(e, np.linspace(0, 1, bins + 1)))
+    edges[0], edges[-1] = -np.inf, np.inf
+    pe = np.histogram(e, edges)[0] / len(e)
+    pa = np.histogram(a, edges)[0] / len(a)
+    pe, pa = np.clip(pe, 1e-6, None), np.clip(pa, 1e-6, None)
+    return float(np.sum((pa - pe) * np.log(pa / pe)))
+
+
+def _cat_psi(expected: pd.Series, actual: pd.Series) -> float:
+    e = expected.astype(object).where(expected.notna(), "(boş)").astype(str).value_counts(normalize=True)
+    a = actual.astype(object).where(actual.notna(), "(boş)").astype(str).value_counts(normalize=True)
+    cats = e.index.union(a.index)
+    pe = np.clip(e.reindex(cats, fill_value=0).to_numpy(), 1e-6, None)
+    pa = np.clip(a.reindex(cats, fill_value=0).to_numpy(), 1e-6, None)
+    return float(np.sum((pa - pe) * np.log(pa / pe)))
+
+
+def drift_table(reference: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for col in reference.columns:
+        if col not in new.columns:
+            continue
+        numeric = pd.api.types.is_numeric_dtype(reference[col])
+        value = psi(reference[col], new[col]) if numeric else _cat_psi(reference[col], new[col])
+        if np.isnan(value):
+            status = "hesaplanamadı"
+        elif value < 0.1:
+            status = "stabil"
+        elif value < 0.25:
+            status = "dikkat"
+        else:
+            status = "ciddi kayma"
+        rows.append({"kolon": col, "tür": "sayısal" if numeric else "kategorik",
+                     "PSI": round(value, 4) if not np.isnan(value) else None, "durum": status})
+    return pd.DataFrame(rows)
+
+
+def suspect_labels(y, p_pos, idx, top: int = 50, margin: float = 0.9) -> pd.DataFrame:
+    """Modelin çapraz doğrulamada güçlü biçimde karşı çıktığı etiketler. Etiket yanlış olabilir;
+    otomatik düzeltme yapılmaz, insan incelemesi için listelenir."""
+    y = np.asarray(y).astype(int)
+    p = np.asarray(p_pos, dtype=float)
+    p_label = np.where(y == 1, p, 1 - p)
+    sel = np.where(p_label < 1 - margin)[0]
+    order = sel[np.argsort(p_label[sel])][:top]
+    return pd.DataFrame({"eğitim satırı": np.asarray(idx)[order], "etiket (0/1)": y[order],
+                         "modelin etiket olasılığı": np.round(p_label[order], 3)})
