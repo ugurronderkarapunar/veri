@@ -24,7 +24,7 @@ from mlkit.predict import predict_table
 from mlkit.report import to_excel_bytes, to_markdown
 from mlkit.sample import make_sample_data
 
-NO_TIME, AUTO = "(yok)", "(otomatik)"
+NO_TIME, AUTO, NO_GROUP = "(yok)", "(otomatik)", "(yok)"
 CACHE_SIZE = 3
 UPLOAD_TYPES = ["csv", "xlsx", "xlsm", "xls"]
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -89,6 +89,8 @@ def config_form(df: pd.DataFrame):
                               help="Varsayılan: son kolon. Sürekli sayılar sınıflandırma için uygun değildir.")
         drop_cols = c2.multiselect("Modele girmeyecek kolonlar", list(df.columns))
         time_col = c3.selectbox("Zaman kolonu (varsa)", [NO_TIME, *df.columns])
+        group = c1.selectbox("Grup kolonu (varsa)", [NO_GROUP, *df.columns],
+                             help="Aynı kişi, ürün ya da cihaza ait satırlar. Seçilirse bir grubun satırları ya hep eğitimde ya hep testte olur.")
 
         values = sorted(pd.unique(df[target].dropna()).tolist(), key=str)
         pos = c1.selectbox("Yakalanmak istenen (pozitif) sınıf", [AUTO, *values],
@@ -122,6 +124,7 @@ def config_form(df: pd.DataFrame):
             positive_class=None if pos == AUTO else pos,
             target_labels=parse_labels(labels_text),
             time_col=None if time_col == NO_TIME else time_col,
+            group_col=None if group == NO_GROUP else group,
             locale=locale, fn_cost=fn_cost, fp_cost=fp_cost, selection_metric=metric,
             models=tuple(models), test_size=test_size, cv_folds=cv_folds,
             search_iter=search_iter, custom_features=parse_features(features_text))
@@ -192,6 +195,7 @@ def render_results(res, notes: dict):
 
     if res.problem_type == "binary":
         render_threshold(res)
+    render_reliability(res)
 
     st.subheader("Karışıklık matrisi (test)")
     names = [res.display_name(c) for c in res.classes]
@@ -227,6 +231,33 @@ def render_threshold(res):
     fig.add_vline(x=choice.threshold, line_dash="dash")
     fig.update_layout(xaxis_title="Eşik", yaxis_title="Maliyet (iş birimi)",
                       height=320, margin=dict(l=10, r=10, t=10, b=10))
+    st.plotly_chart(fig)
+
+
+def render_reliability(res):
+    st.subheader("Güvenilirlik")
+    if res.problem_type == "binary":
+        st.caption("Aralıklar, test sonucunun şansla ne kadar oynayabileceğini gösterir. "
+                   "Dar aralık = kararlı sonuç. Model, basit referanslardan düşük maliyetli olmalı.")
+        st.markdown("**Belirsizlik aralıkları (%95)**")
+        st.dataframe(res.ci_table, hide_index=True)
+        st.markdown("**Basit referanslarla maliyet karşılaştırması**")
+        st.dataframe(res.baseline.round(2), hide_index=True)
+        c1, c2 = st.columns(2)
+        c1.metric("Brier skoru (düşük = iyi)", f"{res.brier:.3f}")
+        fig = go.Figure()
+        fig.add_scatter(x=res.calibration["tahmin ortalaması"], y=res.calibration["gerçek oran"],
+                        mode="lines+markers", name="Model")
+        fig.add_scatter(x=[0, 1], y=[0, 1], mode="lines", name="Mükemmel", line=dict(dash="dash"))
+        fig.update_layout(xaxis_title="Tahmin edilen olasılık", yaxis_title="Gerçekte görülen oran",
+                          height=320, margin=dict(l=10, r=10, t=10, b=10))
+        c2.plotly_chart(fig)
+    st.markdown("**Değişken önemi (test üzerinde, ilk 15)**")
+    top = res.importance.head(15)
+    fig = go.Figure(go.Bar(x=top["önem"], y=top["kolon"], orientation="h",
+                           error_x=dict(array=top["değişkenlik"])))
+    fig.update_layout(yaxis=dict(autorange="reversed"), height=380,
+                      margin=dict(l=10, r=10, t=10, b=10), xaxis_title="Skor düşüşü")
     st.plotly_chart(fig)
 
 
