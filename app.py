@@ -1,11 +1,11 @@
 """mlkit Streamlit arayüzü.  Çalıştırma (proje kökünden):  streamlit run app.py
 
-Akış: veri yükle → sözlük ekle → hedef ve maliyet ayarla → eğit → sonuçları incele
-(eşik simülatörü, rapor indir) → tek kayıt veya toplu tahmin.
+Akış: veri → sözlük → ayarlar → eğit → sonuçlar ve güvenilirlik → ileri analizler → tahmin.
 Her kullanıcının verisi ve sonuçları yalnızca kendi oturumunda tutulur.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -17,20 +17,33 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from mlkit import CustomFeature, PipelineConfig, run
+from mlkit.advanced import (backtest, class_weight_experiment, feature_stability,
+                            label_noise_test, nested_cv)
+from mlkit.coverage import coverage_summary
+from mlkit.lags import add_lags
+from mlkit.regression import (REG_MODELS, RegressionConfig, regression_subgroup_table,
+                             run_regression, target_transform_experiment)
+from mlkit.forecast import ForecastConfig, run_forecast, walk_forward
 from mlkit.costs import choose_threshold, cost_curve
+from mlkit.evaluation import (drift_table, local_effects, partial_dependence_table,
+                              subgroup_table)
 from mlkit.loading import TableLoadError, is_excel, list_sheets, read_table
 from mlkit.models import AVAILABLE_MODELS
 from mlkit.predict import predict_table
-from mlkit.report import to_excel_bytes, to_markdown
+from mlkit.report import experiment_record, model_card, to_excel_bytes, to_markdown
 from mlkit.sample import make_sample_data
 
-NO_TIME, AUTO, NO_GROUP = "(yok)", "(otomatik)", "(yok)"
+NO_TIME, NO_GROUP, AUTO = "(yok)", "(yok)", "(otomatik)"
 CACHE_SIZE = 3
 UPLOAD_TYPES = ["csv", "xlsx", "xlsm", "xls"]
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+CAL_LABELS = {"none": "Yok", "isotonic": "Isotonic (esnek)", "sigmoid": "Platt (sigmoid)"}
+ENC_LABELS = {"onehot": "One-hot (en fazla 20 kategori)", "target": "Hedef kodlama (çok kategorili için)"}
+OUT_LABELS = {"none": "Olduğu gibi", "winsorize": "Uçları kırp (%1-%99, train sınırına göre)"}
+LEVEL_UI = {"KRİTİK": st.error, "UYARI": st.warning}
 
 
-# ---------- yardımcılar ----------
+# ---------- ayrıştırma yardımcıları ----------
 
 def _coerce(text: str):
     for cast in (int, float):
@@ -42,7 +55,6 @@ def _coerce(text: str):
 
 
 def parse_labels(text: str) -> tuple:
-    """'0=Geç kalmadı, 1=Geç kaldı' → ((0, 'Geç kalmadı'), (1, 'Geç kaldı'))"""
     pairs = []
     for part in text.split(","):
         if "=" in part:
@@ -53,7 +65,6 @@ def parse_labels(text: str) -> tuple:
 
 
 def parse_features(text: str) -> tuple:
-    """Her satır 'ad = ifade' → CustomFeature. Örn: oran = x1 / x2"""
     feats = []
     for line in text.splitlines():
         if "=" in line:
@@ -63,6 +74,19 @@ def parse_features(text: str) -> tuple:
     return tuple(feats)
 
 
+def parse_matrix(text: str) -> tuple:
+    """'0,1,5; 1,0,2; 4,1,0' → ((0,1,5),(1,0,2),(4,1,0))"""
+    rows = []
+    for part in text.split(";"):
+        if part.strip():
+            rows.append(tuple(float(x.strip().replace(",", ".")) for x in part.split(",") if x.strip()))
+    return tuple(rows)
+
+
+def parse_rules(text: str) -> tuple:
+    return tuple(line.strip() for line in text.splitlines() if line.strip())
+
+
 def fmt(v) -> str:
     return "—" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.3f}"
 
@@ -70,17 +94,14 @@ def fmt(v) -> str:
 # ---------- bölümler ----------
 
 def column_notes(df: pd.DataFrame, source: str) -> dict:
-    """Veri sözlüğü: her kolon için serbest açıklama. Kaynak değişince sıfırlanır."""
     with st.expander("Veri sözlüğü (kolon açıklamaları, isteğe bağlı)"):
         base = pd.DataFrame({"kolon": [str(c) for c in df.columns],
                              "açıklama": [""] * len(df.columns)})
-        edited = st.data_editor(base, hide_index=True, disabled=["kolon"],
-                                key=f"notes_{source}")
+        edited = st.data_editor(base, hide_index=True, disabled=["kolon"], key=f"notes_{source}")
     return dict(zip(edited["kolon"], edited["açıklama"]))
 
 
 def config_form(df: pd.DataFrame):
-    """Ayar formu. Gönderilince PipelineConfig döner, değilse None."""
     st.header("2. Hedef ve ayarlar")
     with st.form("config_form"):
         c1, c2, c3 = st.columns(3)
@@ -90,22 +111,28 @@ def config_form(df: pd.DataFrame):
         drop_cols = c2.multiselect("Modele girmeyecek kolonlar", list(df.columns))
         time_col = c3.selectbox("Zaman kolonu (varsa)", [NO_TIME, *df.columns])
         group = c1.selectbox("Grup kolonu (varsa)", [NO_GROUP, *df.columns],
-                             help="Aynı kişi, ürün ya da cihaza ait satırlar. Seçilirse bir grubun satırları ya hep eğitimde ya hep testte olur.")
-
+                             help="Aynı kişi, ürün ya da cihaza ait satırlar. Bir grubun satırları ya hep eğitimde ya hep testte olur.")
         values = sorted(pd.unique(df[target].dropna()).tolist(), key=str)
-        pos = c1.selectbox("Yakalanmak istenen (pozitif) sınıf", [AUTO, *values],
-                           format_func=lambda v: v if v == AUTO else str(v),
-                           help="İkili hedefte recall, precision ve eşik bu sınıfa göre hesaplanır.")
-        labels_text = c2.text_input("Sınıf adları", placeholder="0=Geç kalmadı, 1=Geç kaldı")
-        locale = c3.selectbox("Sayı biçimi", ["tr", "en"],
-                              format_func=lambda v: "Türkçe (1.234 = bin)" if v == "tr"
-                              else "İngilizce (1,234 = bin)")
-
-        fn_cost = c1.number_input("Kaçırma maliyeti (FN)", min_value=0.0, value=1.0,
-                                  help="Gerçekte pozitif olanı kaçırmanın iş maliyeti.")
-        fp_cost = c2.number_input("Yanlış alarm maliyeti (FP)", min_value=0.0, value=1.0)
-        metric = c3.selectbox("Model seçim metriği", ["f1", "roc_auc", "pr_auc", "accuracy"])
-
+        pos = c2.selectbox("Yakalanmak istenen (pozitif) sınıf", [AUTO, *values],
+                           format_func=lambda v: v if v == AUTO else str(v))
+        labels_text = c3.text_input("Sınıf adları", placeholder="0=Geç kalmadı, 1=Geç kaldı")
+        locale = c1.selectbox("Sayı biçimi", ["tr", "en"],
+                              format_func=lambda v: "Türkçe (1.234 = bin)" if v == "tr" else "İngilizce (1,234 = bin)")
+        fn_cost = c2.number_input("Kaçırma maliyeti (FN)", min_value=0.0, value=1.0)
+        fp_cost = c3.number_input("Yanlış alarm maliyeti (FP)", min_value=0.0, value=1.0)
+        metric = c1.selectbox("Model seçim metriği", ["f1", "roc_auc", "pr_auc", "accuracy"])
+        cost_text = c2.text_input("Çok sınıflı maliyet matrisi (isteğe bağlı)",
+                                  placeholder="0,1,5; 1,0,2; 4,1,0",
+                                  help="Satır = gerçek sınıf, sütun = tahmin. Sınıflar küçükten büyüğe sıralanır.")
+        cal = c3.selectbox("Olasılık kalibrasyonu", list(CAL_LABELS), format_func=CAL_LABELS.get,
+                           help="Olasılıkları gerçeğe yaklaştırır. Maliyet eşiği olasılığa dayandığı için önemlidir.")
+        enc = c1.selectbox("Kategorik kodlama", list(ENC_LABELS), format_func=ENC_LABELS.get)
+        outlier = c2.selectbox("Aşırı değerler", list(OUT_LABELS), format_func=OUT_LABELS.get)
+        cyc = c3.checkbox("Tarihlerde döngüsel özellikler (sin/cos)", value=False)
+        fsel = c1.checkbox("Otomatik özellik seçimi (permütasyon)", value=False,
+                           help="Yalnızca eğitim verisiyle çalışır. Gürültü kolonlarını eler.")
+        rules_text = st.text_area("Mantık kuralları (her satır bir kural)",
+                                  placeholder="yas >= 0\nteslim >= siparis", height=80)
         models = st.multiselect("Aday modeller", list(AVAILABLE_MODELS),
                                 default=["logistic", "random_forest", "hist_gb"])
         s1, s2, s3 = st.columns(3)
@@ -113,7 +140,7 @@ def config_form(df: pd.DataFrame):
         cv_folds = s2.slider("CV kat sayısı", 3, 10, 5)
         search_iter = s3.slider("Arama denemesi (model başına)", 2, 50, 10)
         features_text = st.text_area("Kendi değişkenleriniz (her satır: ad = ifade)",
-                                     placeholder="oran = x1 / x2\nlog_x = log1p(x1)")
+                                     placeholder="oran = x1 / x2")
         submitted = st.form_submit_button("Modeli eğit", type="primary")
 
     if not submitted:
@@ -126,18 +153,21 @@ def config_form(df: pd.DataFrame):
             time_col=None if time_col == NO_TIME else time_col,
             group_col=None if group == NO_GROUP else group,
             locale=locale, fn_cost=fn_cost, fp_cost=fp_cost, selection_metric=metric,
+            cost_matrix=parse_matrix(cost_text), rules=parse_rules(rules_text),
+            calibration=cal, categorical_encoding=enc, outlier=outlier, cyclic_dates=cyc,
+            feature_selection=fsel,
             models=tuple(models), test_size=test_size, cv_folds=cv_folds,
             search_iter=search_iter, custom_features=parse_features(features_text))
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         st.error(f"Ayarlar geçersiz: {exc}")
         return None
 
 
 def train_and_store(cfg: PipelineConfig, df: pd.DataFrame):
-    """Eğitir ya da aynı veri + ayarlar için önbellekten yükler. Sonuç session'da 'result' olarak tutulur."""
     if len(df) > cfg.max_rows:
         st.info(f"Veri {len(df)} satır. Eğitim için {cfg.max_rows} satıra örnekleme uygulanacak.")
-    key = (repr(cfg), int(pd.util.hash_pandas_object(df, index=True).sum()))
+    fingerprint = int(pd.util.hash_pandas_object(df, index=True).sum())
+    key = (repr(cfg), fingerprint)
     cache = st.session_state.setdefault("cache", {})
     if key in cache:
         st.session_state["result"] = cache[key]
@@ -155,15 +185,15 @@ def train_and_store(cfg: PipelineConfig, df: pd.DataFrame):
         cache.pop(next(iter(cache)))
     cache[key] = res
     st.session_state["result"] = res
+    st.session_state.setdefault("history", []).append(experiment_record(res, fingerprint))
 
 
 def render_results(res, notes: dict):
     st.header("3. Sonuçlar")
-
     with st.expander("Veri sağlık kontrolü", expanded=True):
         for f in res.findings:
             text = f"**{f.title}**: {f.detail} {f.advice}".strip()
-            {"KRİTİK": st.error, "UYARI": st.warning}.get(f.level, st.info)(text)
+            LEVEL_UI.get(f.level, st.info)(text)
 
     m = res.test_metrics
     if res.problem_type == "binary":
@@ -184,17 +214,21 @@ def render_results(res, notes: dict):
         cap += f" · Eğitim sonu: {res.split_info['train_end']} · Test başı: {res.split_info['test_start']}"
     st.caption(cap)
 
-    d1, d2 = st.columns(2)
-    d1.download_button("Markdown raporu indir", to_markdown(res, notes),
+    d1, d2, d3 = st.columns(3)
+    d1.download_button("Markdown raporu", to_markdown(res, notes),
                        file_name="mlkit_rapor.md", mime="text/markdown")
-    d2.download_button("Excel raporu indir", to_excel_bytes(res),
+    d2.download_button("Excel raporu", to_excel_bytes(res),
                        file_name="mlkit_rapor.xlsx", mime=XLSX_MIME)
+    d3.download_button("Model kartı", model_card(res),
+                       file_name="model_karti.md", mime="text/markdown")
 
     st.subheader("Model karşılaştırması (yalnızca eğitim CV skoru)")
     st.dataframe(res.cv_table, hide_index=True)
-
     if res.problem_type == "binary":
         render_threshold(res)
+        if res.brier_raw is not None:
+            st.info(f"Kalibrasyon etkisi (Brier, düşük = iyi): kalibrasyon öncesi {res.brier_raw:.4f}, "
+                    f"sonrası {res.brier:.4f}.")
     render_reliability(res)
 
     st.subheader("Karışıklık matrisi (test)")
@@ -205,19 +239,25 @@ def render_results(res, notes: dict):
     fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10))
     st.plotly_chart(fig)
 
+    with st.expander("Deney geçmişi (bu oturumda)"):
+        hist = st.session_state.get("history", [])
+        if hist:
+            st.dataframe(pd.DataFrame(hist).drop(columns=["ayarlar"]), hide_index=True)
+            st.download_button("Deney kaydını indir (JSON)", json.dumps(hist, ensure_ascii=False, indent=2),
+                               file_name="deney_kaydi.json", mime="application/json")
+
 
 def render_threshold(res):
     st.subheader("Maliyet ve eşik simülatörü")
     st.caption(
         f"Pozitif sınıf: **{res.display_name(res.positive_label)}**. Eşik, eğitim verisinin çapraz "
-        "doğrulama tahminlerinden seçildi. Aşağıdaki maliyetleri değiştirmek yalnızca eşiği yeniden "
-        "seçer, modeli yeniden eğitmez. Test sonuçları eğitimdeki eşikle hesaplandı.")
+        "doğrulama tahminlerinden seçildi. Maliyetleri değiştirmek yalnızca eşiği yeniden seçer, "
+        "modeli yeniden eğitmez. Test sonuçları eğitimdeki eşikle hesaplandı.")
     c1, c2 = st.columns(2)
     fn = c1.number_input("Kaçırma maliyeti (FN) — simülatör", min_value=0.0,
                          value=float(res.config.fn_cost), key="sim_fn")
     fp = c2.number_input("Yanlış alarm maliyeti (FP) — simülatör", min_value=0.0,
                          value=float(res.config.fp_cost), key="sim_fp")
-
     choice = choose_threshold(res.oof_y, res.oof_proba, fn, fp)
     table = cost_curve(res.oof_y, res.oof_proba, fn, fp)
     k = st.columns(4)
@@ -225,7 +265,6 @@ def render_threshold(res):
     k[1].metric("Kaçırılan (FN)", choice.false_negatives)
     k[2].metric("Yanlış alarm (FP)", choice.false_positives)
     k[3].metric("Toplam maliyet", f"{choice.expected_cost:g}")
-
     fig = go.Figure()
     fig.add_scatter(x=table["threshold"], y=table["cost"], mode="lines", name="Toplam maliyet")
     fig.add_vline(x=choice.threshold, line_dash="dash")
@@ -237,8 +276,7 @@ def render_threshold(res):
 def render_reliability(res):
     st.subheader("Güvenilirlik")
     if res.problem_type == "binary":
-        st.caption("Aralıklar, test sonucunun şansla ne kadar oynayabileceğini gösterir. "
-                   "Dar aralık = kararlı sonuç. Model, basit referanslardan düşük maliyetli olmalı.")
+        st.caption("Dar aralık = kararlı sonuç. Model, basit referanslardan düşük maliyetli olmalı.")
         st.markdown("**Belirsizlik aralıkları (%95)**")
         st.dataframe(res.ci_table, hide_index=True)
         st.markdown("**Basit referanslarla maliyet karşılaştırması**")
@@ -259,10 +297,102 @@ def render_reliability(res):
     fig.update_layout(yaxis=dict(autorange="reversed"), height=380,
                       margin=dict(l=10, r=10, t=10, b=10), xaxis_title="Skor düşüşü")
     st.plotly_chart(fig)
+    if res.suspects is not None and len(res.suspects):
+        with st.expander(f"Şüpheli etiketler ({len(res.suspects)} satır, insan incelemesi)"):
+            st.caption("Model çapraz doğrulamada bu satırların etiketine güçlü biçimde karşı çıktı. "
+                       "Etiket yanlış olabilir; otomatik değiştirilmez.")
+            st.dataframe(res.suspects, hide_index=True)
+
+
+def render_advanced(res, df: pd.DataFrame):
+    st.header("4. İleri analizler")
+    tabs = st.tabs(["Alt gruplar", "Tek kayıt açıklaması", "Kısmi bağımlılık", "Kayma (yeni veri)", "Doğrulama (ağır)"])
+
+    with tabs[0]:
+        if res.problem_type != "binary":
+            st.info("Alt grup analizi ikili hedef için.")
+        else:
+            cats = [c for c in res.test_X.columns if not pd.api.types.is_numeric_dtype(res.test_X[c])]
+            if not cats:
+                st.info("Kategorik kolon yok.")
+            else:
+                col = st.selectbox("Gruplama kolonu", cats, key="sg_col")
+                sg = subgroup_table(res.test_X, res.test_y, res.test_proba[:, 1],
+                                    res.threshold.threshold, col)
+                st.dataframe(sg, hide_index=True)
+
+    with tabs[1]:
+        n = len(res.test_X)
+        idx = st.number_input("Test satırı numarası", min_value=0, max_value=max(n - 1, 0), value=0, step=1)
+        row = res.test_X.iloc[[int(idx)]]
+        st.write("Kayıt:")
+        st.dataframe(row.T.rename(columns={row.index[0]: "değer"}))
+        eff = local_effects(res.pipeline, row[res.feature_columns], res.reference)
+        st.dataframe(eff, hide_index=True)
+        st.caption("Pozitif etki = bu değer riski yukarı itiyor. Yaklaşım: her kolon tipik değerle değiştirilip "
+                   "olasılık farkına bakılır. Tam SHAP değildir.")
+
+    with tabs[2]:
+        nums = [c for c in res.test_X.columns if pd.api.types.is_numeric_dtype(res.test_X[c])]
+        if not nums:
+            st.info("Sayısal kolon yok.")
+        else:
+            col = st.selectbox("Sayısal değişken", nums, key="pdp_col")
+            pdp = partial_dependence_table(res.pipeline, res.test_X, col)
+            fig = go.Figure(go.Scatter(x=pdp[col], y=pdp["ortalama olasılık"], mode="lines+markers"))
+            fig.update_layout(xaxis_title=col, yaxis_title="Ortalama olasılık", height=320,
+                              margin=dict(l=10, r=10, t=10, b=10))
+            st.plotly_chart(fig)
+
+    with tabs[3]:
+        st.caption("Eğitim verisi ile yeni verinin dağılımı karşılaştırılır (batch tahmin sonrası burada da görünür).")
+        new = st.session_state.get("batch_df")
+        if new is None:
+            st.info("Önce 5. bölümde toplu tahmin için bir dosya yükleyin.")
+        else:
+            st.dataframe(drift_table(res.reference, new[[c for c in res.reference.columns if c in new.columns]]),
+                         hide_index=True)
+
+    with tabs[4]:
+        st.caption("Bu analizler birkaç kez eğitim yapar, dakikalar sürebilir.")
+        if res.problem_type == "binary" and st.button("Etiket gürültüsü testi"):
+            with st.spinner("Eğitim etiketleri bilerek bozuluyor ve yeniden ölçülüyor..."):
+                try:
+                    st.dataframe(label_noise_test(res.config, df), hide_index=True)
+                    st.caption("Test etiketleri temiz tutulur. Bozuk eğitim etiketi arttıkça F1 düşmeli; "
+                               "düşüş çok yavaşsa model etiket hatalarına dayanıklıdır.")
+                except ValueError as exc:
+                    st.error(str(exc))
+        if res.problem_type == "binary" and st.button("Sınıf ağırlığı deneyi (açık / kapalı)"):
+            with st.spinner("İki ayar da eğitiliyor..."):
+                st.dataframe(class_weight_experiment(res.config, df), hide_index=True)
+        if res.config.feature_selection and st.button("Özellik seçimi kararlılığı"):
+            with st.spinner("Farklı bölmelerde seçim tekrarlanıyor..."):
+                try:
+                    tbl, jac = feature_stability(res.config, df)
+                    st.write(f"Ortalama Jaccard benzerliği: {jac:.2f} (1 = her seferinde aynı kolonlar)")
+                    st.dataframe(tbl)
+                except ValueError as exc:
+                    st.error(str(exc))
+        if res.config.time_col and st.button("Zaman geri testi çalıştır"):
+            with st.spinner("Geri test çalışıyor..."):
+                try:
+                    st.dataframe(backtest(res.config, df), hide_index=True)
+                except ValueError as exc:
+                    st.error(str(exc))
+        if res.problem_type == "binary" and not res.config.time_col and not res.config.group_col:
+            if st.button("İç içe CV çalıştır"):
+                with st.spinner("İç içe CV çalışıyor..."):
+                    try:
+                        nt = nested_cv(res.config, df)
+                        st.dataframe(nt, hide_index=True)
+                        st.write(f"Ortalama F1: {nt['F1'].mean():.3f} ± {nt['F1'].std():.3f}")
+                    except ValueError as exc:
+                        st.error(str(exc))
 
 
 def render_predict(res, df: pd.DataFrame):
-    st.header("4. Tek kayıt tahmini")
+    st.header("5. Tek kayıt tahmini")
     cfg = res.config
     feats = [c for c in res.feature_columns if c not in cfg.drop_cols]
     values = {}
@@ -282,9 +412,7 @@ def render_predict(res, df: pd.DataFrame):
         go_btn = st.form_submit_button("Tahmin et", type="primary")
     if not go_btn:
         return
-
-    row = pd.DataFrame([{k: (np.nan if isinstance(v, str) and v == "" else v)
-                         for k, v in values.items()}])
+    row = pd.DataFrame([{k: (np.nan if isinstance(v, str) and v == "" else v) for k, v in values.items()}])
     proba = res.pipeline.predict_proba(row)[0]
     if res.problem_type == "binary":
         p = float(proba[1])
@@ -302,7 +430,7 @@ def render_predict(res, df: pd.DataFrame):
 
 
 def render_batch(res):
-    st.header("5. Toplu tahmin")
+    st.header("6. Toplu tahmin")
     st.caption("Eğitimdeki kolonları içeren yeni bir dosya yükleyin. Hedef kolon olmak zorunda değil.")
     up = st.file_uploader("Tahmin edilecek veri", type=UPLOAD_TYPES, key="batch_upload")
     if up is None:
@@ -317,6 +445,7 @@ def render_batch(res):
     if missing:
         st.error(f"Dosyada eksik kolonlar var: {', '.join(missing)}")
         return
+    st.session_state["batch_df"] = new_df
     st.write(f"{len(new_df)} satır okundu.")
     if st.button("Tahminleri hesapla", type="primary"):
         try:
@@ -332,21 +461,152 @@ def render_batch(res):
 
 # ---------- ana akış ----------
 
+def render_regression(df: pd.DataFrame):
+    st.header("Regresyon (sayısal hedef)")
+    st.caption("Hedef bir sayı (ör. teslimat süresi). Ölçümler: MAE (ortalama hata), RMSE, R² (açıklanan değişim). "
+               "Model, 'hep medyan tahmin et' referansını geçmeli.")
+    numeric = [c for c in df.columns if pd.to_numeric(df[c], errors="coerce").notna().mean() > 0.9]
+    with st.form("reg_form"):
+        c1, c2 = st.columns(2)
+        target = c1.selectbox("Sayısal hedef", numeric or list(df.columns))
+        drop = c2.multiselect("Modele girmeyecek kolonlar", list(df.columns))
+        models = st.multiselect("Modeller", list(REG_MODELS), default=list(REG_MODELS))
+        test_size = c1.slider("Test oranı", 0.1, 0.4, 0.2, 0.05, key="reg_ts")
+        cv_folds = c2.slider("CV kat sayısı", 3, 10, 5, key="reg_cv")
+        go_btn = st.form_submit_button("Regresyonu eğit", type="primary")
+    if not go_btn:
+        return
+    try:
+        cfg = RegressionConfig(target=target, drop_cols=tuple(drop), models=tuple(models),
+                               test_size=test_size, cv_folds=cv_folds)
+        with st.status("Modeller eğitiliyor...", expanded=True) as status:
+            res = run_regression(cfg, df, progress=status.write)
+            status.update(label="Eğitim tamamlandı", state="complete")
+    except ValueError as exc:
+        st.error(f"Regresyon başlatılamadı: {exc}")
+        return
+    m = res.test_metrics
+    c = st.columns(5)
+    c[0].metric("En iyi model", res.best_model)
+    c[1].metric("MAE (test)", fmt(m["MAE"]))
+    c[2].metric("RMSE (test)", fmt(m["RMSE"]))
+    c[3].metric("R² (test)", fmt(m["R²"]))
+    c[4].metric("Basit referansa göre iyileşme", f"%{res.improvement * 100:.1f}")
+    st.caption(f"Basit referans (medyan tahmini) MAE: {res.baseline_mae:.3f}. "
+               "İyileşme negatifse model basit referanstan kötü demektir.")
+    st.subheader("Model karşılaştırması (CV MAE, düşük = iyi)")
+    st.dataframe(res.cv_table, hide_index=True)
+    st.subheader("Gerçek ve tahmin")
+    lo = float(res.test_pred[["gerçek", "tahmin"]].min().min())
+    hi = float(res.test_pred[["gerçek", "tahmin"]].max().max())
+    fig = go.Figure(go.Scatter(x=res.test_pred["gerçek"], y=res.test_pred["tahmin"], mode="markers"))
+    fig.add_scatter(x=[lo, hi], y=[lo, hi], mode="lines", name="Mükemmel", line=dict(dash="dash"))
+    fig.update_layout(xaxis_title="Gerçek", yaxis_title="Tahmin", height=380,
+                      margin=dict(l=10, r=10, t=10, b=10))
+    st.plotly_chart(fig)
+    st.subheader("Değişken önemi (test üzerinde)")
+    top = res.importance.head(15)
+    fig = go.Figure(go.Bar(x=top["önem"], y=top["kolon"], orientation="h",
+                           error_x=dict(array=top["değişkenlik"])))
+    fig.update_layout(yaxis=dict(autorange="reversed"), height=380, margin=dict(l=10, r=10, t=10, b=10))
+    st.plotly_chart(fig)
+    cats = [c for c in res.test_X.columns if not pd.api.types.is_numeric_dtype(res.test_X[c])]
+    st.subheader("Alt grup analizi")
+    if cats:
+        col = st.selectbox("Gruplama kolonu", cats, key="reg_sg")
+        st.dataframe(regression_subgroup_table(res.test_X, res.test_pred["gerçek"],
+                                               res.test_pred["tahmin"], col), hide_index=True)
+    else:
+        st.info("Kategorik kolon yok.")
+    if st.button("Hedef dönüşümü deneyi (ham / log)"):
+        with st.spinner("İki hedef ölçeği de eğitiliyor..."):
+            try:
+                st.dataframe(target_transform_experiment(cfg, df), hide_index=True)
+                st.caption("Çarpık hedeflerde log dönüşümü büyük değerlerdeki hataları azaltabilir. "
+                           "Sınıf ağırlığı regresyonda yoktur; bunun karşılığı budur.")
+            except ValueError as exc:
+                st.error(str(exc))
+
+
+def render_forecast(df: pd.DataFrame):
+    st.header("Zaman serisi tahmini")
+    st.caption("Tek bir değer serisi (ör. günlük satış). Özellikler yalnızca geçmişten gelir; test, zaman sırasına göre son kısımdır. "
+               "Model, 'son değeri tekrarla' referansını geçmeli.")
+    cols = list(df.columns)
+    with st.form("fc_form"):
+        c1, c2, c3 = st.columns(3)
+        tcol = c1.selectbox("Zaman kolonu", cols)
+        vcol = c2.selectbox("Tahmin edilecek değer", [c for c in cols if c != tcol])
+        horizon = c3.number_input("Tahmin ufku (adım)", min_value=1, value=1, step=1)
+        lags_txt = c1.text_input("Gecikmeler (adım, virgülle)", value="1,2,3,7")
+        wins_txt = c2.text_input("Kayan ortalama pencereleri (virgülle)", value="7")
+        season_txt = c3.text_input("Mevsim uzunluğu (ör. haftalık veri için 7, boş = yok)", value="7")
+        models = st.multiselect("Modeller", list(REG_MODELS), default=list(REG_MODELS), key="fc_models")
+        go_btn = st.form_submit_button("Zaman serisini eğit", type="primary")
+    if not go_btn:
+        return
+    try:
+        cfg = ForecastConfig(
+            time_col=tcol, value_col=vcol, horizon=int(horizon),
+            lags=tuple(int(x) for x in lags_txt.split(",") if x.strip()),
+            windows=tuple(int(x) for x in wins_txt.split(",") if x.strip()),
+            seasonal_period=int(season_txt) if season_txt.strip() else None,
+            models=tuple(models))
+        with st.status("Model eğitiliyor...", expanded=True) as status:
+            res = run_forecast(cfg, df, progress=status.write)
+            status.update(label="Eğitim tamamlandı", state="complete")
+    except ValueError as exc:
+        st.error(f"Zaman serisi başlatılamadı: {exc}")
+        return
+    m = res.metrics
+    c = st.columns(5)
+    c[0].metric("En iyi model", res.best_model)
+    c[1].metric("MAE (test)", fmt(m["MAE"]))
+    c[2].metric("Naif MAE", fmt(res.naive_mae))
+    c[3].metric("Naife göre iyileşme", f"%{res.improvement_vs_naive * 100:.1f}")
+    c[4].metric("Sonraki değer tahmini", fmt(res.next_value), help=f"Zaman: {res.next_time}")
+    if res.seasonal_mae is not None:
+        st.caption(f"Mevsimsel naif MAE: {res.seasonal_mae:.3f}. Model bunun da üstünde olmalı.")
+    p = res.predictions
+    fig = go.Figure()
+    fig.add_scatter(x=p["zaman"], y=p["gerçek"], mode="lines", name="Gerçek")
+    fig.add_scatter(x=p["zaman"], y=p["tahmin"], mode="lines", name="Model")
+    fig.add_scatter(x=p["zaman"], y=p["naif tahmin"], mode="lines", name="Naif", line=dict(dash="dot"))
+    fig.update_layout(height=380, margin=dict(l=10, r=10, t=10, b=10))
+    st.plotly_chart(fig)
+    st.subheader("Model karşılaştırması (CV MAE)")
+    st.dataframe(res.cv_table, hide_index=True)
+    with st.expander("Zamanla kayan sınama (kararlılık)"):
+        st.dataframe(walk_forward(cfg, df), hide_index=True)
+
+
 def main():
     st.set_page_config(page_title="mlkit", layout="wide")
     st.title("mlkit")
-    st.caption("Kod yazmadan: veri → hedef ve maliyet → model → eşik → tahmin.")
+    pct, cov_table = coverage_summary()
+    st.markdown(
+        f"<div style='text-align:center;margin:0.5rem 0 1rem 0;'>"
+        f"<div style='font-size:0.95rem;color:#6b7280;'>Veri bilimi hamallığının tahmini payı</div>"
+        f"<div style='font-size:3rem;font-weight:700;color:#2563eb;'>%{pct:.0f}</div>"
+        f"<div style='font-size:0.85rem;color:#6b7280;'>bu araç tarafından otomatikleştirilmiş (değerlendirme tahmini)</div>"
+        f"</div>", unsafe_allow_html=True)
+    with st.expander("Bu yüzde nasıl hesaplandı?"):
+        st.caption("Her iş için tipik projedeki payı (ağırlık) ve aracın o işi ne kadar yaptığı (kapsama) tahmin edildi. "
+                   "Yüzde ağırlıklı ortalamadır. Bu bir ölçüm değil, bir değerlendirmedir.")
+        st.dataframe(cov_table, hide_index=True)
+    st.caption("Kod yazmadan: veri → hedef ve maliyet → model → eşik → güvenilirlik → tahmin.")
 
     with st.sidebar:
         st.header("1. Veri")
         use_sample = st.checkbox("Örnek veri kullan")
+        task = st.radio("Görev türü", ["Sınıflandırma", "Regresyon", "Zaman serisi"], horizontal=True)
         upload = st.file_uploader("CSV veya Excel", type=UPLOAD_TYPES)
         sheet = None
         if upload is not None and is_excel(upload.name):
             try:
                 sheets = list_sheets(upload.name, upload.getvalue())
             except TableLoadError:
-                sheets = []  # hata aşağıda read_table ile gösterilecek
+                sheets = []
             if len(sheets) > 1:
                 sheet = st.selectbox("Sayfa", sheets)
             elif sheets:
@@ -359,8 +619,8 @@ def main():
     else:
         source = None
 
-    if st.session_state.get("source") != source:  # veri değişince eski sonuçlar geçersiz
-        for k in ("result", "cache"):
+    if st.session_state.get("source") != source:
+        for k in ("result", "cache", "history", "batch_df"):
             st.session_state.pop(k, None)
         st.session_state["source"] = source
 
@@ -377,8 +637,38 @@ def main():
             st.error(str(exc))
             return
 
+    if task == "Sınıflandırma":
+        with st.expander("Gecikme (lag) özellikleri: müşteri/ürün geçmişinden (isteğe bağlı)"):
+            st.caption("Her satır için yalnızca O SATIRDAN ÖNCEKİ değerler kullanılır (gelecek sızmaz).")
+            e1, e2, e3 = st.columns(3)
+            ent = e1.selectbox("Kimlik kolonu (müşteri/ürün)", [None, *df.columns], key="lag_ent")
+            tim = e2.selectbox("Zaman kolonu", [None, *df.columns], key="lag_tim")
+            vals = e3.multiselect("Değer kolonları", [c for c in df.columns if c not in (ent, tim)], key="lag_vals")
+            lags_txt = st.text_input("Gecikmeler (adım, virgülle)", value="1", key="lag_k")
+            wins_txt = st.text_input("Kayan ortalama pencereleri (virgülle, isteğe bağlı)", value="", key="lag_w")
+            if st.button("Gecikme özelliklerini ekle"):
+                try:
+                    lags = tuple(int(x) for x in lags_txt.split(",") if x.strip())
+                    wins = tuple(int(x) for x in wins_txt.split(",") if x.strip())
+                    st.session_state["lag_params"] = dict(entity_col=ent, time_col=tim, value_cols=vals,
+                                                          lags=lags, windows=wins)
+                except ValueError:
+                    st.error("Gecikme ve pencere değerleri tam sayı olmalı.")
+            lp = st.session_state.get("lag_params")
+            if lp and lp.get("entity_col") and lp.get("time_col") and lp.get("value_cols"):
+                try:
+                    df = add_lags(df.reset_index(drop=True), **lp)
+                    st.success(f"Eklendi: {len(df.columns)} kolon. Eğitim bu veriyle yapılacak.")
+                except ValueError as exc:
+                    st.error(str(exc))
     with st.expander(f"Veri önizleme ({df.shape[0]} satır × {df.shape[1]} kolon)"):
         st.dataframe(df.head(20))
+    if task == "Regresyon":
+        render_regression(df)
+        return
+    if task == "Zaman serisi":
+        render_forecast(df)
+        return
     notes = column_notes(df, source)
 
     cfg = config_form(df)
@@ -388,6 +678,7 @@ def main():
     res = st.session_state.get("result")
     if res is not None:
         render_results(res, notes)
+        render_advanced(res, df)
         render_predict(res, df)
         render_batch(res)
 
