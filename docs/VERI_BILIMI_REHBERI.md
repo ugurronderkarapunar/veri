@@ -1,4 +1,4 @@
-[VERI_BILIMI_REHBERI.md](https://github.com/user-attachments/files/36158886/VERI_BILIMI_REHBERI.md)
+[VERI_BILIMI_REHBERI.md](https://github.com/user-attachments/files/36161604/VERI_BILIMI_REHBERI.md)
 # Veri Bilimi Rehberi: Ne, Neden, Bizde Durum
 
 Bu rehber, veri bilimi konusunda hiç bilgisi olmayan biri için yazıldı. Her madde üç soruya cevap veriyor:
@@ -226,3 +226,60 @@ Model, verinin kalitesi kadar iyidir. "Çöp girerse çöp çıkar" ilkesi.
 | 7.x | Veri kalitesi | 🔜 |
 
 **Sonuç:** Bu sürümde en çok değer katan ölçüm araçları (belirsizlik, basit referanslar, kalibrasyon, değişken önemi, grup bölmesi) eklendi. Bir modelin "iyi" olduğunu söylemeden önce bu ölçümlere bakmak gerekir.
+
+---
+
+## Durum güncellemesi (son sürüm)
+
+Aşağıdakiler artık kodda var:
+
+- 1.1 İç içe CV (`nested_cv`, arayüzde "Doğrulama" sekmesi, ikili ve rastgele bölmede)
+- 1.3 Çok değişkenli sızıntı taraması ve eksiklik–hedef ilişkisi kontrolü (sağlık raporu)
+- 2.1 Kalibrasyon düzeltmesi (isotonic / Platt) ve öncesi–sonrası Brier karşılaştırması
+- 3.2 Tek kayıt açıklaması (yerel etki; tam SHAP değil, bunu rehberde belirtildiği gibi "yaklaşım" olarak)
+- 3.3 Alt grup performansı (ikili hedef, kategorik kolonlara göre)
+- 3.4 Kısmi bağımlılık grafiği (sayısal değişkenler)
+- 4.1 Hedef kodlama (sızıntısız, çapraz eğitimli)
+- 4.2 Döngüsel tarih özellikleri (sin/cos)
+- 4.4 Aykırı değer kırpma (train sınırlarına göre)
+- 5.1 LightGBM ve XGBoost (kuruluysa otomatik eklenir)
+- 5.4 Zaman geri testi (genişleyen pencere)
+- 5.5 Çok sınıflı maliyet matrisi
+- 6.1 Veri kayması (PSI, sayısal ve kategorik)
+- 6.2 Model kartı (indirilebilir)
+- 6.3 Deney kaydı (oturum geçmişi, JSON)
+- 6.4 Yeniden üretilebilirlik (veri parmak izi, sürüm bilgisi, tohum)
+- 7.1 Şüpheli etiket listesi (insan incelemesi için, otomatik değiştirmez)
+- 7.3 Mantık kuralları (örn. `yas >= 0`)
+
+Hâlâ yapılmayanlar (ayrı projeler, dürüstçe):
+
+- 5.3 Regresyon desteği (sayısal hedef, farklı metrik ve maliyet tanımı gerektirir)
+- 4.3 Gecikme (lag) özellikleri: varlık (müşteri/ürün) kimliği ve geçmişe bakan kurallar gerektirir
+- 3.2 Gerçek SHAP: `shap` kütüphanesi ve ağır hesap gerektirir
+- 4.5 Otomatik özellik seçimi: eleme döngüsü ve kararlılık testi gerektirir
+- 5.2 Erken durdurma: boosting modellerinde doğrulama kümesiyle ayrı bir eğitim akışı gerektirir
+- 7.1 Etiket gürültüsü dayanıklılık testi: eğitim etiketlerini bilinçli bozup yeniden ölçmek gerektirir
+- 1.1 Sınıf ağırlığı ile eşik etkileşimi için otomatik karşılaştırma deneyi (şu an uyarı olarak anlatılıyor)
+
+---
+
+## Genel ilke: karar katmanı (tüm görevler için)
+
+Veri bilimi bir tahmin işi değil, bir karar işidir. Tahmin ne kadar iyi olursa olsun, yanlış kararın bedeli
+eşit değilse modelin çıktısı doğrudan kullanılmamalıdır. Bu yüzden her görev türünde bir karar kuralı vardır:
+
+| Görev | Karar kuralı | Ne ayarlanır | Yanlış karar iki yönde de pahalı mı? |
+|---|---|---|---|
+| Sınıflandırma | Eşik | Olasılık sınırı (maliyetle seçilir) | Evet: FN ve FP ayrı maliyetli |
+| Regresyon | Karar payı | Tahmine eklenen kayma (artıkların yüzdeliği) | Evet: eksik ve fazla tahmin ayrı maliyetli |
+| Zaman serisi | Karar payı | Tahmin + güvenlik payı (stok gibi) | Evet: eksik stok ve fazla stok |
+
+Ortak mantık: beklenen maliyeti en aza indiren tahmin, koşullu dağılımın **q = eksik maliyeti / (eksik + fazla maliyeti)**
+yüzdeliğidir. Eşit maliyette bu medyandır. Bu, haber satıcı probleminin (newsvendor) klasik sonucudur.
+
+Neden regresyonda sınıf ağırlığı yok? Sınıf ağırlığı, bir sınıfın az olmasını telafi eder. Sayısal hedefte
+"sınıf" yoktur. Onun yerine çarpık hedef sorunu (log dönüşümü) ve asimetrik hata maliyeti vardır.
+
+Küçük veri uyarısı: Erken durdurma için iç doğrulama kümesi en az 40 satır olur. Eğitim verisi 200 satırın
+altındaysa erken durdurma kapatılır ve sabit tur sayısı kullanılır. Böyle bir veride durma noktası şansa bağlıdır.
