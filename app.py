@@ -1,15 +1,14 @@
 """mlkit Streamlit arayüzü.  Çalıştırma (proje kökünden):  streamlit run app.py
 
-Akış: veri yükle → hedef ve maliyet ayarla → eğit → sonuçları incele (eşik simülatörü) → tek kayıt tahmini.
-Her kullanıcının verisi ve modeli yalnızca kendi oturumunda (st.session_state) tutulur.
+Akış: veri yükle → sözlük ekle → hedef ve maliyet ayarla → eğit → sonuçları incele
+(eşik simülatörü, rapor indir) → tek kayıt veya toplu tahmin.
+Her kullanıcının verisi ve sonuçları yalnızca kendi oturumunda tutulur.
 """
 from __future__ import annotations
 
-import io
 import sys
 from pathlib import Path
 
-# Paketi her çalışma dizininden bulmak için src/ klasörünü öne al (bkz. src layout).
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 import numpy as np
@@ -19,27 +18,19 @@ import streamlit as st
 
 from mlkit import CustomFeature, PipelineConfig, run
 from mlkit.costs import choose_threshold, cost_curve
+from mlkit.loading import TableLoadError, is_excel, list_sheets, read_table
 from mlkit.models import AVAILABLE_MODELS
+from mlkit.predict import predict_table
+from mlkit.report import to_excel_bytes, to_markdown
 from mlkit.sample import make_sample_data
 
-NO_TIME = "(yok)"
-AUTO = "(otomatik)"
-LEVEL_UI = {"KRİTİK": st.error, "UYARI": st.warning}
+NO_TIME, AUTO = "(yok)", "(otomatik)"
+CACHE_SIZE = 3
+UPLOAD_TYPES = ["csv", "xlsx", "xlsm", "xls"]
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 # ---------- yardımcılar ----------
-
-@st.cache_data(show_spinner=False)
-def read_upload(name: str, data: bytes) -> pd.DataFrame:
-    if name.lower().endswith((".xlsx", ".xls")):
-        return pd.read_excel(io.BytesIO(data))
-    for enc in ("utf-8-sig", "cp1254"):  # Türkçe Excel'den çıkan CSV'ler çoğunlukla cp1254
-        try:
-            return pd.read_csv(io.BytesIO(data), sep=None, engine="python", encoding=enc)
-        except UnicodeDecodeError:
-            continue
-    raise ValueError("Kodlama tanınmadı")
-
 
 def _coerce(text: str):
     for cast in (int, float):
@@ -78,14 +69,24 @@ def fmt(v) -> str:
 
 # ---------- bölümler ----------
 
+def column_notes(df: pd.DataFrame, source: str) -> dict:
+    """Veri sözlüğü: her kolon için serbest açıklama. Kaynak değişince sıfırlanır."""
+    with st.expander("Veri sözlüğü (kolon açıklamaları, isteğe bağlı)"):
+        base = pd.DataFrame({"kolon": [str(c) for c in df.columns],
+                             "açıklama": [""] * len(df.columns)})
+        edited = st.data_editor(base, hide_index=True, disabled=["kolon"],
+                                key=f"notes_{source}")
+    return dict(zip(edited["kolon"], edited["açıklama"]))
+
+
 def config_form(df: pd.DataFrame):
-    """Ayar formu. Gönderilince (submitted=True) PipelineConfig döner."""
+    """Ayar formu. Gönderilince PipelineConfig döner, değilse None."""
     st.header("2. Hedef ve ayarlar")
     with st.form("config_form"):
         c1, c2, c3 = st.columns(3)
         target = c1.selectbox("Tahmin edilecek kolon", list(df.columns),
-                             index=len(df.columns) - 1,
-                             help="Varsayılan: son kolon. Sürekli sayılar sınıflandırma için uygun değildir.")
+                              index=len(df.columns) - 1,
+                              help="Varsayılan: son kolon. Sürekli sayılar sınıflandırma için uygun değildir.")
         drop_cols = c2.multiselect("Modele girmeyecek kolonlar", list(df.columns))
         time_col = c3.selectbox("Zaman kolonu (varsa)", [NO_TIME, *df.columns])
 
@@ -129,13 +130,37 @@ def config_form(df: pd.DataFrame):
         return None
 
 
-def render_results(res):
+def train_and_store(cfg: PipelineConfig, df: pd.DataFrame):
+    """Eğitir ya da aynı veri + ayarlar için önbellekten yükler. Sonuç session'da 'result' olarak tutulur."""
+    if len(df) > cfg.max_rows:
+        st.info(f"Veri {len(df)} satır. Eğitim için {cfg.max_rows} satıra örnekleme uygulanacak.")
+    key = (repr(cfg), int(pd.util.hash_pandas_object(df, index=True).sum()))
+    cache = st.session_state.setdefault("cache", {})
+    if key in cache:
+        st.session_state["result"] = cache[key]
+        st.success("Aynı veri ve ayarlarla daha önce eğitildi, sonuç önbellekten yüklendi.")
+        return
+    try:
+        with st.status("Modeller eğitiliyor...", expanded=True) as status:
+            res = run(cfg, df, progress=status.write)
+            status.update(label="Eğitim tamamlandı", state="complete")
+    except ValueError as exc:
+        st.session_state.pop("result", None)
+        st.error(f"Eğitim başlatılamadı: {exc}")
+        return
+    if len(cache) >= CACHE_SIZE:
+        cache.pop(next(iter(cache)))
+    cache[key] = res
+    st.session_state["result"] = res
+
+
+def render_results(res, notes: dict):
     st.header("3. Sonuçlar")
 
     with st.expander("Veri sağlık kontrolü", expanded=True):
         for f in res.findings:
             text = f"**{f.title}**: {f.detail} {f.advice}".strip()
-            LEVEL_UI.get(f.level, st.info)(text)
+            {"KRİTİK": st.error, "UYARI": st.warning}.get(f.level, st.info)(text)
 
     m = res.test_metrics
     if res.problem_type == "binary":
@@ -155,6 +180,12 @@ def render_results(res):
     if res.split_info["method"] == "zaman":
         cap += f" · Eğitim sonu: {res.split_info['train_end']} · Test başı: {res.split_info['test_start']}"
     st.caption(cap)
+
+    d1, d2 = st.columns(2)
+    d1.download_button("Markdown raporu indir", to_markdown(res, notes),
+                       file_name="mlkit_rapor.md", mime="text/markdown")
+    d2.download_button("Excel raporu indir", to_excel_bytes(res),
+                       file_name="mlkit_rapor.xlsx", mime=XLSX_MIME)
 
     st.subheader("Model karşılaştırması (yalnızca eğitim CV skoru)")
     st.dataframe(res.cv_table, hide_index=True)
@@ -202,7 +233,7 @@ def render_threshold(res):
 def render_predict(res, df: pd.DataFrame):
     st.header("4. Tek kayıt tahmini")
     cfg = res.config
-    feats = [c for c in df.columns if c != cfg.target and c not in cfg.drop_cols]
+    feats = [c for c in res.feature_columns if c not in cfg.drop_cols]
     values = {}
     with st.form("predict_form"):
         cols = st.columns(3)
@@ -239,6 +270,35 @@ def render_predict(res, df: pd.DataFrame):
                                    "olasılık": proba}), hide_index=True)
 
 
+def render_batch(res):
+    st.header("5. Toplu tahmin")
+    st.caption("Eğitimdeki kolonları içeren yeni bir dosya yükleyin. Hedef kolon olmak zorunda değil.")
+    up = st.file_uploader("Tahmin edilecek veri", type=UPLOAD_TYPES, key="batch_upload")
+    if up is None:
+        return
+    try:
+        new_df = read_table(up.name, up.getvalue())
+    except TableLoadError as exc:
+        st.error(str(exc))
+        return
+    cfg = res.config
+    missing = [c for c in res.feature_columns if c not in new_df.columns and c not in cfg.drop_cols]
+    if missing:
+        st.error(f"Dosyada eksik kolonlar var: {', '.join(missing)}")
+        return
+    st.write(f"{len(new_df)} satır okundu.")
+    if st.button("Tahminleri hesapla", type="primary"):
+        try:
+            out = predict_table(res, new_df)
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        st.dataframe(out.head(50))
+        st.download_button("Tahminleri CSV olarak indir",
+                           out.to_csv(index=False).encode("utf-8-sig"),
+                           file_name="tahminler.csv", mime="text/csv")
+
+
 # ---------- ana akış ----------
 
 def main():
@@ -249,37 +309,56 @@ def main():
     with st.sidebar:
         st.header("1. Veri")
         use_sample = st.checkbox("Örnek veri kullan")
-        upload = st.file_uploader("CSV veya Excel", type=["csv", "xlsx", "xls"])
+        upload = st.file_uploader("CSV veya Excel", type=UPLOAD_TYPES)
+        sheet = None
+        if upload is not None and is_excel(upload.name):
+            try:
+                sheets = list_sheets(upload.name, upload.getvalue())
+            except TableLoadError:
+                sheets = []  # hata aşağıda read_table ile gösterilecek
+            if len(sheets) > 1:
+                sheet = st.selectbox("Sayfa", sheets)
+            elif sheets:
+                sheet = sheets[0]
 
-    source = "sample" if use_sample else (f"{upload.name}:{upload.size}" if upload else None)
-    if st.session_state.get("source") != source:  # veri değişince eski sonuç geçersiz
+    if use_sample:
+        source = "sample"
+    elif upload is not None:
+        source = f"{upload.name}:{upload.size}:{sheet}"
+    else:
+        source = None
+
+    if st.session_state.get("source") != source:  # veri değişince eski sonuçlar geçersiz
+        for k in ("result", "cache"):
+            st.session_state.pop(k, None)
         st.session_state["source"] = source
-        st.session_state.pop("result", None)
+
     if source is None:
         st.info("Soldan bir dosya yükleyin ya da örnek veriyi açın.")
         return
 
-    try:
-        df = make_sample_data() if use_sample else read_upload(upload.name, upload.getvalue())
-    except Exception as exc:
-        st.error(f"Dosya okunamadı: {exc}")
-        return
+    if use_sample:
+        df = make_sample_data()
+    else:
+        try:
+            df = read_table(upload.name, upload.getvalue(), sheet)
+        except TableLoadError as exc:
+            st.error(str(exc))
+            return
+
     with st.expander(f"Veri önizleme ({df.shape[0]} satır × {df.shape[1]} kolon)"):
         st.dataframe(df.head(20))
+    notes = column_notes(df, source)
 
-    new_cfg = config_form(df)
-    if new_cfg is not None:
-        try:
-            with st.spinner("Modeller karşılaştırılıyor..."):
-                st.session_state["result"] = run(new_cfg, df)
-        except ValueError as exc:
-            st.session_state.pop("result", None)
-            st.error(f"Eğitim başlatılamadı: {exc}")
+    cfg = config_form(df)
+    if cfg is not None:
+        train_and_store(cfg, df)
 
     res = st.session_state.get("result")
     if res is not None:
-        render_results(res)
+        render_results(res, notes)
         render_predict(res, df)
+        render_batch(res)
 
 
 main()
