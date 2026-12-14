@@ -26,7 +26,7 @@ from mlkit.inputs import parse_matrix
 from mlkit.lags import add_lags
 from mlkit.loading import TableLoadError, is_excel, list_sheets, read_table
 from mlkit.models import AVAILABLE_MODELS
-from mlkit.persist import save_model
+from mlkit.persist import load_model, save_model
 from mlkit.predict import predict_table
 from mlkit.privacy import pii_findings
 from mlkit.regression import (
@@ -38,6 +38,7 @@ from mlkit.regression import (
 )
 from mlkit.report import experiment_record, model_card, to_excel_bytes, to_markdown
 from mlkit.sample import make_sample_data
+from mlkit.suggest import decision_summary, prep_suggestions
 
 NO_TIME, NO_GROUP, AUTO = "(yok)", "(yok)", "(otomatik)"
 CACHE_SIZE = 3
@@ -197,6 +198,12 @@ def train_and_store(cfg: PipelineConfig, df: pd.DataFrame):
 
 def render_results(res, notes: dict):
     st.header("3. Sonuçlar")
+    lines = decision_summary(res)
+    if lines:
+        with st.container(border=True):
+            st.subheader("Karar özeti")
+            for line in lines:
+                st.markdown(f"- {line}")
     with st.expander("Veri sağlık kontrolü", expanded=True):
         for f in res.findings:
             text = f"**{f.title}**: {f.detail} {f.advice}".strip()
@@ -604,6 +611,34 @@ def render_forecast(df: pd.DataFrame):
         st.dataframe(walk_forward(cfg, df), hide_index=True)
 
 
+def render_saved_model():
+    """Eğitim yapmadan, daha önce indirilmiş bir modelle yeni veri üzerinde tahmin."""
+    with st.expander("Kayıtlı modelle tahmin (eğitim gerekmez)"):
+        st.caption("Daha önce 'Eğitilmiş modeli indir' ile kaydettiğiniz .joblib dosyasını ve tahmin edilecek veriyi yükleyin.")
+        m_file = st.file_uploader("Model dosyası (.joblib)", type=["joblib"], key="saved_model")
+        d_file = st.file_uploader("Tahmin edilecek veri", type=UPLOAD_TYPES, key="saved_data")
+        if m_file is None or d_file is None:
+            return
+        st.warning("Yalnızca kendi ürettiğiniz model dosyalarını yükleyin. .joblib dosyaları kod içerebilir.")
+        try:
+            res, warns = load_model(m_file.getvalue())
+        except Exception as exc:  # joblib/pickle hataları çeşitlidir; kullanıcıya tek mesaj gösterilir
+            st.error(f"Model dosyası okunamadı: {exc}")
+            return
+        for w in warns:
+            st.info(w)
+        try:
+            X = read_table(d_file.name, d_file.getvalue())
+            out = predict_table(res, X)
+        except (TableLoadError, ValueError) as exc:
+            st.error(str(exc))
+            return
+        st.success(f"{len(out)} satır için tahmin üretildi. Hedef: {res.config.target}.")
+        st.dataframe(out.head(50))
+        st.download_button("Tahminleri CSV olarak indir", out.to_csv(index=False).encode("utf-8-sig"),
+                           file_name="tahminler.csv", mime="text/csv", key="saved_dl")
+
+
 def main():
     st.set_page_config(page_title="mlkit", layout="wide")
     st.title("mlkit")
@@ -654,6 +689,7 @@ def main():
 
     if source is None:
         st.info("Soldan bir dosya yükleyin ya da örnek veriyi açın.")
+        render_saved_model()
         return
 
     if use_sample:
@@ -695,6 +731,10 @@ def main():
     if pii:
         st.warning("Kişisel veri (KVKK) olabilecek kolonlar bulundu. Modele girmeden önce kaldırmanız önerilir: "
                    + "; ".join(f"**{c}** ({why})" for c, why in pii))
+    with st.expander("Veri hazırlık önerileri", expanded=True):
+        for level, text in prep_suggestions(df):
+            (st.warning if level == "dikkat" else st.info)(text)
+    render_saved_model()
     if task == "Regresyon":
         render_regression(df)
         return
