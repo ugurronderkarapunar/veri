@@ -82,5 +82,5 @@ def test_dashboard_html_works_without_date_and_escapes_text():
     assert "cdn.plot.ly" in html_text
     assert "</script>" not in html_text.split("id='data'")[1].split("</script>")[0]
     assert "&lt;b&gt;" in html_text
-    assert "Trend için tarih kolonu yok" in html_text  # tarih yok -> trend bilgi metni
+    assert "id='trend'" in html_text and "off('trend')" in html_text  # tarih yoksa trend kartı gizlenir
     assert "A<\\/script>" in html_text  # kategori adı veri içinde güvenle kaçışlanmış
