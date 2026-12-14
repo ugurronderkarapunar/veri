@@ -18,6 +18,7 @@ import streamlit as st
 
 from mlkit import CustomFeature, PipelineConfig, run
 from mlkit.advanced import backtest, class_weight_experiment, feature_stability, label_noise_test, nested_cv
+from mlkit.auto import auto_plan
 from mlkit.costs import choose_threshold, cost_curve
 from mlkit.coverage import coverage_summary
 from mlkit.evaluation import drift_table, local_effects, partial_dependence_table, subgroup_table
@@ -611,6 +612,61 @@ def render_forecast(df: pd.DataFrame):
         st.dataframe(walk_forward(cfg, df), hide_index=True)
 
 
+AUTO = "Otomatik (önerilen)"
+
+
+def render_auto(df: pd.DataFrame, task: str):
+    """Otomatik mod: kullanıcı hedefi ve serbest bıraktığı noktaları seçer, gerisini sistem yapar."""
+    st.header("2. Otomatik eğitim")
+    st.caption("Ne tahmin etmek istediğinizi seçin. Veri hazırlığı, bölme, model seçimi ve eşik sistem tarafından yapılır. "
+               "Verdiği her kararı aşağıda göreceksiniz.")
+    with st.form("auto_form"):
+        c1, c2 = st.columns(2)
+        target = c1.selectbox("Ne tahmin edilsin? (hedef kolon)", list(df.columns), index=len(df.columns) - 1)
+        budget = c2.selectbox("Çalışma süresi", ["hızlı", "standart", "kapsamlı"], index=1,
+                              help="Hızlı: birkaç model, kısa arama. Kapsamlı: tüm modeller, daha uzun süre.")
+        fn_cost = fp_cost = capacity = None
+        if task == "Sınıflandırma":
+            goal = st.radio("Karar kuralı (isteğe bağlı)", ["Girmeyeceğim (eşit maliyet)", "Hata maliyetleriyle",
+                                                         "Kapasiteyle"], horizontal=True)
+            if goal == "Hata maliyetleriyle":
+                g1, g2 = st.columns(2)
+                fn_cost = g1.number_input("Kaçırma maliyeti (FN)", min_value=0.0, value=1.0)
+                fp_cost = g2.number_input("Yanlış alarm maliyeti (FP)", min_value=0.0, value=1.0)
+            elif goal == "Kapasiteyle":
+                capacity = st.slider("İncelenebilecek satır oranı (%)", 1, 50, 10) / 100
+        exclude = st.multiselect("Modele girmesin (isteğe bağlı)", [c for c in df.columns if c != target])
+        submitted = st.form_submit_button("Otomatik eğit", type="primary")
+    if not submitted:
+        return
+    try:
+        plan = auto_plan(df, target, fn_cost=fn_cost, fp_cost=fp_cost, capacity=capacity,
+                         budget=budget, exclude=tuple(exclude))
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    with st.expander("Sistemin verdiği kararlar", expanded=True):
+        for topic, text in plan.decisions:
+            st.markdown(f"**{topic.capitalize()}:** {text}")
+        if plan.dropped:
+            st.markdown("**Modelden çıkarılan kolonlar:**")
+            st.dataframe(pd.DataFrame({"kolon": list(plan.dropped), "neden": list(plan.dropped.values())}),
+                         hide_index=True)
+    if plan.task == "regression":
+        with st.status("Regresyon modeli eğitiliyor...", expanded=True) as status:
+            rres = run_regression(plan.config, df, progress=status.write)
+            status.update(label="Eğitim tamamlandı", state="complete")
+        st.subheader("Sonuç (test)")
+        st.dataframe(pd.Series(rres.test_metrics, name="değer").to_frame(), use_container_width=True)
+        st.dataframe(rres.cv_table, hide_index=True)
+        return
+    with st.status("Otomatik eğitim çalışıyor...", expanded=True) as status:
+        res = run(plan.config, df, progress=status.write)
+        status.update(label="Eğitim tamamlandı", state="complete")
+    st.session_state["result"] = res
+    st.session_state.setdefault("history", []).append(experiment_record(res, 0))
+
+
 def render_saved_model():
     """Eğitim yapmadan, daha önce indirilmiş bir modelle yeni veri üzerinde tahmin."""
     with st.expander("Kayıtlı modelle tahmin (eğitim gerekmez)"):
@@ -659,6 +715,8 @@ def main():
         st.header("1. Veri")
         use_sample = st.checkbox("Örnek veri kullan")
         task = st.radio("Görev türü", ["Sınıflandırma", "Regresyon", "Zaman serisi"], horizontal=True)
+        mode = st.radio("Çalışma modu", [AUTO, "Manuel (tam kontrol)"], horizontal=True,
+                        help="Otomatik: sistem veri hazırlığı, bölme, model ve eşik kararlarını verir. Manuel: her ayarı siz seçersiniz.")
         upload = st.file_uploader("CSV veya Excel", type=UPLOAD_TYPES)
         sheet = None
         if upload is not None and is_excel(upload.name):
@@ -736,12 +794,24 @@ def main():
             (st.warning if level == "dikkat" else st.info)(text)
     render_saved_model()
     if task == "Regresyon":
-        render_regression(df)
+        if mode == AUTO:
+            render_auto(df, task)
+        else:
+            render_regression(df)
         return
     if task == "Zaman serisi":
         render_forecast(df)
         return
     notes = column_notes(df, source)
+    if mode == AUTO:
+        render_auto(df, task)
+        res = st.session_state.get("result")
+        if res is not None:
+            render_results(res, notes)
+            render_advanced(res, df)
+            render_predict(res, df)
+            render_batch(res)
+        return
 
     cfg = config_form(df)
     if cfg is not None:

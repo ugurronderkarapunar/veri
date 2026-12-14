@@ -34,7 +34,7 @@ from sklearn.model_selection import (
 from sklearn.pipeline import Pipeline
 
 from .config import PipelineConfig
-from .costs import ThresholdChoice, choose_threshold
+from .costs import ThresholdChoice, capacity_threshold, choose_threshold
 from .evaluation import baseline_table, bootstrap_ci_table, calibration_table, capacity_table, permutation_table
 from .health import Finding, check_health
 from .models import build_estimator, grid_size, param_grid
@@ -115,7 +115,10 @@ def run(config: PipelineConfig, df: pd.DataFrame, progress=None) -> RunResult:
     threshold = None
     if binary:
         oof, y_oof, oof_rows = _oof_proba(best_pipe, X_train, y_train, cv, groups)
-        threshold = choose_threshold(y_oof, oof, config.fn_cost, config.fp_cost)
+        if config.capacity is not None:
+            threshold = capacity_threshold(y_oof, oof, config.capacity, config.fn_cost, config.fp_cost)
+        else:
+            threshold = choose_threshold(y_oof, oof, config.fn_cost, config.fp_cost)
         suspects = _suspect_labels(train, config.target, oof, y_oof, oof_rows)
 
     metrics, cm = _evaluate(best_pipe, X_test, y_test, threshold, binary, config)

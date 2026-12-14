@@ -44,6 +44,7 @@ class PipelineConfig:
     fn_cost: float = 1.0
     fp_cost: float = 1.0
     cost_matrix: tuple[tuple[float, ...], ...] = ()   # çok sınıflı: satır=gerçek, sütun=tahmin
+    capacity: float | None = None                     # ikili: incelenebilecek oran (ör. 0.1). Verilirse eşik buna göre seçilir
     rules: tuple[str, ...] = ()                       # mantık kuralları, ör. "yas >= 0"
     test_size: float = 0.2
     cv_folds: int = 5
@@ -52,6 +53,8 @@ class PipelineConfig:
     seed: int = 42
 
     def __post_init__(self) -> None:
+        if self.capacity is not None and not 0 < self.capacity < 1:
+            raise ValueError("capacity (0,1) aralığında olmalı")
         if not 0 < self.test_size < 1:
             raise ValueError("test_size (0,1) aralığında olmalı")
         if self.cv_folds < 2:

@@ -78,3 +78,25 @@ def decision_offset(residuals, under_cost: float, over_cost: float) -> float:
         return 0.0
     q = under_cost / (under_cost + over_cost)
     return float(np.quantile(r, q))
+
+
+def capacity_threshold(y_true, proba, capacity: float, fn_cost: float, fp_cost: float) -> ThresholdChoice:
+    """Kapasite kuralı: incelenebilecek satır oranı (ör. 0.1 = en riskli %10) sabittir.
+
+    Eşik, bu oranın sınırındaki olasılıktır. Maliyetler yalnızca raporlama için hesaplanır.
+    """
+    if not 0 < capacity < 1:
+        raise ValueError("Kapasite (0,1) aralığında olmalı, ör. 0.1 = en riskli %10")
+    y = np.asarray(y_true).astype(int)
+    p = np.asarray(proba, dtype=float)
+    k = max(1, int(np.ceil(len(p) * capacity)))
+    thr = float(np.sort(p)[::-1][k - 1])
+    pred = p >= thr
+    tp = int(np.sum(pred & (y == 1)))
+    fp = int(np.sum(pred & (y == 0)))
+    fn = int(np.sum(~pred & (y == 1)))
+    return ThresholdChoice(
+        threshold=thr, expected_cost=float(fn_cost * fn + fp_cost * fp),
+        false_negatives=fn, false_positives=fp,
+        recall=tp / (tp + fn) if tp + fn else 0.0,
+        precision=tp / (tp + fp) if tp + fp else 0.0)
