@@ -24,7 +24,7 @@ def test_sample_flow_renders_all_sections():
     at = _sample_app()
     assert not at.exception
     headers = [h.value for h in at.header]
-    for title in ["2. Standartlaştırma", "3. Veri kalitesi", "4. Dashboard", "5. İçgörüler", "6. Dışa aktarma"]:
+    for title in ["1. Standartlaştırma", "2. Veri kalitesi", "3. Dashboard", "4. İçgörüler", "5. Dışa aktarma"]:
         assert title in headers, title
 
 
@@ -50,3 +50,22 @@ def test_insights_render_as_bullets():
     at = _sample_app()
     bullets = [m.value for m in at.markdown if m.value.startswith("- ")]
     assert any("tekrar eden satır" in b for b in bullets)
+
+
+def test_custom_kpi_formula_is_evaluated_in_dashboard():
+    at = _sample_app()
+    areas = [t for t in at.text_area if t.label == "Formüller (her satır: ad = ifade)"]
+    assert areas, "KPI formül alanı yok"
+    areas[0].set_value("sepet = tutar_tl / adet").run()
+    assert not at.exception
+    assert any(m.label == "sepet" for m in at.metric)
+
+
+def test_pivot_and_pareto_sections_render():
+    at = _sample_app()
+    assert any(t.label == "Kırılım ve Pareto" for t in at.tabs)
+    assert any(t.label == "Pivot" for t in at.tabs)
+    sel = [s for s in at.selectbox if s.label == "Kırılım (kategori)"][0]
+    sel.set_value("sube_adi").run()
+    assert not at.exception
+    assert any("kategoriden oluşuyor" in c.value for c in at.caption)

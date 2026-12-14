@@ -36,11 +36,15 @@ def to_html_report(title: str, kpis: dict[str, str], insights: list[str], tables
     return "".join(parts)
 
 
+PLOTLY_CDN = "https://cdn.plot.ly/plotly-2.35.2.min.js"
+
+
 def to_interactive_html(title: str, monthly: pd.DataFrame, measure: str, dim: str | None,
-                        insights: list[str]) -> str:
+                        insights: list[str], embed_plotly: bool = True) -> str:
     """Tek dosya, çevrimdışı çalışan etkileşimli rapor (Plotly gömülü).
     Kategori seçimi, Toplam/Ortalama geçişi ve çubuğa tıklayarak filtreleme vardır.
-    Veri ay × kategori toplamı olarak gömülür (ham veri gömülmez)."""
+    Veri ay × kategori toplamı olarak gömülür (ham veri gömülmez).
+    embed_plotly=False: Plotly CDN'den yüklenir (dosya küçük, internet gerekir)."""
     import json
 
     from plotly.offline import get_plotlyjs
@@ -50,6 +54,7 @@ def to_interactive_html(title: str, monthly: pd.DataFrame, measure: str, dim: st
                          ensure_ascii=False)
     payload = payload.replace("</", "<\\/")  # </script> kaçışı: veri HTML'i bozamaz
     e = html.escape
+    plotly_tag = f"<script>{get_plotlyjs()}</script>" if embed_plotly else f"<script src='{PLOTLY_CDN}'></script>"
     return (
         "<!DOCTYPE html><html lang='tr'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -65,7 +70,7 @@ def to_interactive_html(title: str, monthly: pd.DataFrame, measure: str, dim: st
         "<div class='card'><div id='bars'></div></div></section>"
         "<section class='card'><h2>İçgörüler <small class='sub'>(tüm veri, kategori seçiminden bağımsız)</small></h2><ul id='ins'></ul></section>"
         "</main>"
-        f"<script>{get_plotlyjs()}</script>"
+        f"{plotly_tag}"
         f"<script id='data' type='application/json'>{payload}</script>"
         f"<script>{_REPORT_JS}</script></body></html>"
     )
@@ -90,6 +95,9 @@ select{padding:.5rem .8rem;border-radius:12px;border:1px solid var(--line);backg
 .grid{display:grid;grid-template-columns:3fr 2fr;gap:1rem;margin-bottom:1rem}
 @media(max-width:820px){.grid{grid-template-columns:1fr}}
 h2{font-size:1.05rem;margin:0 0 .5rem}ul{margin:.3rem 0 0 1.1rem;padding:0;line-height:1.6}
+@media(max-width:600px){header,main{padding-left:1rem;padding-right:1rem}h1{font-size:1.5rem}}
+@media(prefers-color-scheme:dark){:root{--ink:#e2e8f0;--muted:#94a3b8;--line:#334155}
+body{background:#0b1120}.kpi,.card,select,.seg{background:#111827}.seg button{color:#94a3b8}}
 """
 
 _REPORT_JS = """
@@ -108,7 +116,9 @@ let agg='toplam', cat='';
 function monthSeries(){
   const m={}; months.forEach(k=>m[k]={t:0,n:0});
   rows.filter(r=>!cat||r.kategori===cat).forEach(r=>{m[r.dönem].t+=r.toplam; m[r.dönem].n+=r.adet;});
-  return months.map(k=>({d:k,t:m[k].t,n:m[k].n,v:agg==='toplam'?m[k].t:(m[k].n?m[k].t/m[k].n:0)}));
+  const val=k=>agg==='toplam'?m[k].t:(m[k].n?m[k].t/m[k].n:0);
+  return months.map(k=>{const [y,mo]=k.split('-'); const pk=(parseInt(y)-1)+'-'+mo;
+    return {d:k,t:m[k].t,n:m[k].n,v:val(k),p:(pk in m)?val(pk):null};});
 }
 function renderKpis(s){
   const T=s.reduce((a,b)=>a+b.t,0), N=s.reduce((a,b)=>a+b.n,0);
@@ -121,10 +131,14 @@ function renderKpis(s){
 }
 function renderTrend(s){
   const c=agg==='toplam'?'#2563eb':'#7c3aed';
-  Plotly.react('trend',[{x:s.map(r=>r.d),y:s.map(r=>r.v),type:'scatter',mode:'lines+markers',
+  const hasPrev=s.some(r=>r.p!==null);
+  const traces=[{x:s.map(r=>r.d),y:s.map(r=>r.v),type:'scatter',mode:'lines+markers',name:'Bu yıl',
     line:{color:c,width:3,shape:'spline'},marker:{size:7,color:c},fill:'tozeroy',fillcolor:'rgba(37,99,235,.08)',
-    hovertemplate:'%{x}<br>%{y:,.2f}<extra></extra>'}],
-    {title:{text:D.measure+' · '+(agg==='toplam'?'toplam':'ortalama')+' (aylık)',font:{size:15}},height:340,
+    hovertemplate:'%{x}<br>%{y:,.2f}<extra></extra>'}];
+  if(hasPrev) traces.push({x:s.map(r=>r.d),y:s.map(r=>r.p),type:'scatter',mode:'lines',name:'Geçen yıl',
+    line:{color:'#94a3b8',width:2,dash:'dot'},hovertemplate:'geçen yıl %{x}<br>%{y:,.2f}<extra></extra>'});
+  Plotly.react('trend',traces,
+    {title:{text:D.measure+' · '+(agg==='toplam'?'toplam':'ortalama')+' (aylık)',font:{size:15}},height:340,showlegend:hasPrev,legend:{orientation:'h',y:1.12},
      margin:{l:60,r:30,t:50,b:40},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',template:'plotly_white'},
     {responsive:true,displayModeBar:false});
 }

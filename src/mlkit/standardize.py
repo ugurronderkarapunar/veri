@@ -4,6 +4,7 @@ Her işlem bir günlük (log) satırı üretir; böylece kullanıcı neyin deği
 Kurallar (StandardRules) JSON olarak saklanabilir; aynı kurallar bir sonraki veriye de uygulanır."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass, field
@@ -31,19 +32,43 @@ class StandardRules:
     drop_empty_rows: bool = True
     drop_duplicates: bool = True
     computed: dict = field(default_factory=dict)         # yeni kolon adı -> ifade, ör. "net = brut - indirim"
+    mask: tuple = ()                                     # KVKK: bu kolonların değerleri takma adla değiştirilir
+    descriptions: dict = field(default_factory=dict)     # kolon -> iş anlamı (veri sözlüğü)
 
     def to_json(self) -> str:
         d = asdict(self)
-        d["numeric"], d["dates"] = list(self.numeric), list(self.dates)
+        d["numeric"], d["dates"], d["mask"] = list(self.numeric), list(self.dates), list(self.mask)
         return json.dumps(d, ensure_ascii=False, indent=2)
 
     @classmethod
     def from_json(cls, text: str) -> "StandardRules":
-        d = json.loads(text)
+        """Kural dosyasını doğrular. Bilinmeyen alan ya da yanlış tür varsa açık hata verir."""
+        try:
+            d = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Kural dosyası geçerli JSON değil: {exc.msg}") from exc
+        if not isinstance(d, dict):
+            raise ValueError("Kural dosyasının kökü bir nesne (sözlük) olmalı.")
+        known = set(asdict(cls()).keys())
+        unknown = sorted(set(d) - known)
+        if unknown:
+            raise ValueError(f"Bilinmeyen kural alanları: {', '.join(unknown)}")
+        str_map = ("rename", "computed", "descriptions")
+        str_list = ("numeric", "dates", "mask")
+        for key in str_map:
+            if key in d and not (isinstance(d[key], dict) and all(isinstance(v, str) for v in d[key].values())):
+                raise ValueError(f"'{key}' metin-metin bir sözlük olmalı.")
+        for key in str_list:
+            if key in d and not (isinstance(d[key], list) and all(isinstance(v, str) for v in d[key])):
+                raise ValueError(f"'{key}' metinlerden oluşan bir liste olmalı.")
+        for key in ("drop_empty_rows", "drop_duplicates"):
+            if key in d and not isinstance(d[key], bool):
+                raise ValueError(f"'{key}' true ya da false olmalı.")
         return cls(rename=dict(d.get("rename", {})), numeric=tuple(d.get("numeric", ())),
                    dates=tuple(d.get("dates", ())), drop_empty_rows=bool(d.get("drop_empty_rows", True)),
                    drop_duplicates=bool(d.get("drop_duplicates", True)),
-                   computed=dict(d.get("computed", {})))
+                   computed=dict(d.get("computed", {})), mask=tuple(d.get("mask", ())),
+                   descriptions=dict(d.get("descriptions", {})))
 
 
 def propose_rules(df: pd.DataFrame) -> StandardRules:
@@ -78,11 +103,19 @@ def _unique_names(names: list[str]) -> list[str]:
 
 def standardize(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFrame, list[str]]:
     """Kuralları uygular. Döner: (temiz tablo, işlem günlüğü)."""
+    clean, log, _ = standardize_full(df, rules)
+    return clean, log
+
+
+def standardize_full(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFrame, list[str], dict]:
+    """Kalite puanı ve raporlar için sayılarla birlikte standartlaştırma. stats: total, dropped, unparsed, masked."""
     log: list[str] = []
+    stats = {"total": len(df), "dropped": 0, "unparsed": 0, "masked": 0}
     out = df.copy()
     if rules.drop_empty_rows:
         before = len(out)
         out = out.dropna(how="all")
+        stats["dropped"] += before - len(out)
         if len(out) != before:
             log.append(f"{before - len(out)} tamamen boş satır silindi.")
     for col in out.select_dtypes(include=["object", "string"]).columns:
@@ -92,6 +125,7 @@ def standardize(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFrame, l
             continue
         parsed = out[col].map(parse_number)
         lost = int((out[col].notna() & parsed.isna()).sum())
+        stats["unparsed"] += lost
         out[col] = parsed.astype(float)
         msg = f"'{col}' metin sayıdan sayıya çevrildi."
         if lost:
@@ -102,6 +136,7 @@ def standardize(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFrame, l
             continue
         parsed = parse_dates(out[col])
         lost = int((out[col].notna() & parsed.isna()).sum())
+        stats["unparsed"] += lost
         out[col] = parsed
         msg = f"'{col}' tarih olarak okundu."
         if lost:
@@ -110,6 +145,7 @@ def standardize(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFrame, l
     if rules.drop_duplicates:
         before = len(out)
         out = out.drop_duplicates()
+        stats["dropped"] += before - len(out)
         if len(out) != before:
             log.append(f"{before - len(out)} tekrar eden satır silindi.")
     mapping = {c: rules.rename.get(c, normalize_name(c)) for c in out.columns}
@@ -118,10 +154,16 @@ def standardize(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFrame, l
     out = out.rename(columns=renamed)
     if any(k != v for k, v in renamed.items()):
         log.append("Kolon adları düzenlendi: " + ", ".join(f"{k} → {v}" for k, v in renamed.items() if k != v))
+    mask_cols = [renamed.get(c, c) for c in rules.mask if c in renamed]
+    for col in mask_cols:
+        out[col] = out[col].map(lambda v: "" if pd.isna(v) else "M-" + hashlib.sha256(str(v).encode("utf-8")).hexdigest()[:8])
+        stats["masked"] += 1
+    if mask_cols:
+        log.append("KVKK maskesi uygulandı (takma ad): " + ", ".join(mask_cols))
     for name, expr in rules.computed.items():
         try:
             out[name] = eval_expression(expr, out)
             log.append(f"Hesaplanan kolon eklendi: {name} = {expr}")
         except Exception as exc:  # ifade hatası kullanıcıya gösterilir, veri bozulmaz
             log.append(f"'{name}' hesaplanamadı: {exc}")
-    return out, log
+    return out, log, stats

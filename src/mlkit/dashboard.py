@@ -106,3 +106,102 @@ def monthly_table(df: pd.DataFrame, date_col: str, measure: str, dim: str | None
     out = pd.DataFrame({"toplam": g.sum(min_count=1), "adet": g.count()}).reset_index()
     out["dönem"] = out[date_col].dt.strftime("%Y-%m")
     return out[["dönem", "kategori", "toplam", "adet"]].fillna({"toplam": 0.0})
+
+
+def yoy_table(df: pd.DataFrame, date_col: str, measure: str, agg: str = "toplam") -> pd.DataFrame:
+    """Yıllık karşılaştırma: her ay için bu yıl ve geçen yıl aynı ayın değeri, yüzde fark."""
+    t = trend(df, date_col, measure, agg=agg, period="ay").dropna()
+    if t.empty:
+        return pd.DataFrame(columns=["ay", "bu yıl", "geçen yıl", "fark %"])
+    values = {pd.Timestamp(d): float(v) for d, v in zip(t["dönem"], t["değer"], strict=True)}
+    rows = []
+    for d, v in values.items():
+        prev = values.get(d - pd.DateOffset(years=1))
+        pct = (v - prev) / abs(prev) * 100 if prev not in (None, 0) else None
+        rows.append({"ay": d.strftime("%Y-%m"), "bu yıl": v, "geçen yıl": prev, "fark %": None if pct is None else round(pct, 1)})
+    return pd.DataFrame(rows)
+
+
+def pareto(df: pd.DataFrame, dim: str, measure: str, agg: str = "toplam") -> tuple[pd.DataFrame, int]:
+    """Kategorilerin kümülatif payı. Döner: (tablo, toplamın %80'ine ulaşmak için gereken kategori sayısı)."""
+    full = breakdown(df, dim, measure, agg=agg, top=10**9)
+    if full.empty:
+        return full.assign(**{"kümülatif %": []}), 0
+    full = full.copy()
+    full["kümülatif %"] = full["pay %"].cumsum().round(1)
+    needed = int((full["kümülatif %"].shift(fill_value=0) < 80).sum())
+    return full, needed
+
+
+def pivot(df: pd.DataFrame, rows: str, cols: str | None, measure: str, agg: str = "toplam") -> pd.DataFrame:
+    """Çapraz tablo. Satır ve sütun toplamları (genel toplam) dahil edilir."""
+    func = {"toplam": "sum", "ortalama": "mean", "adet": "count", "medyan": "median", "en yüksek": "max"}[agg]
+    d = df.copy()
+    d[measure] = pd.to_numeric(d[measure], errors="coerce")
+    d[rows] = d[rows].astype(object).where(d[rows].notna(), "(boş)").astype(str)
+    if cols:
+        d[cols] = d[cols].astype(object).where(d[cols].notna(), "(boş)").astype(str)
+        table = pd.pivot_table(d, index=rows, columns=cols, values=measure, aggfunc=func, margins=True,
+                               margins_name="Genel toplam", fill_value=0)
+        table.columns = [str(c) for c in table.columns]
+    else:
+        table = pd.pivot_table(d, index=rows, values=measure, aggfunc=func, margins=True,
+                               margins_name="Genel toplam", fill_value=0)
+    return table.reset_index()
+
+
+def distribution_stats(series: pd.Series) -> dict:
+    """Bir sayısal kolonun özet istatistikleri (boşlar hariç)."""
+    s = pd.to_numeric(series, errors="coerce").dropna()
+    if s.empty:
+        return {"n": 0}
+    q1, med, q3 = s.quantile([0.25, 0.5, 0.75]).to_list()
+    return {"n": int(s.size), "min": float(s.min()), "q1": float(q1), "medyan": float(med), "q3": float(q3),
+            "maks": float(s.max()), "ortalama": float(s.mean()), "std": float(s.std(ddof=1)) if s.size > 1 else 0.0}
+
+
+def kpi_formulas(df: pd.DataFrame, formulas: dict[str, str]) -> dict[str, tuple[float | None, str]]:
+    """Kullanıcı tanımlı KPI'lar. Her sayısal kolonun TOPLAMI bir değişkendir: 'tutar_tl / adet' toplam tutarın
+    toplam adede oranıdır (ağırlıklı ortalama). Döner: ad -> (değer, hata metni ya da '')."""
+    from .safe_expr import eval_expression
+
+    agg = pd.DataFrame([{c: pd.to_numeric(df[c], errors="coerce").sum()
+                         for c in df.select_dtypes("number").columns}])
+    out: dict[str, tuple[float | None, str]] = {}
+    for name, expr in formulas.items():
+        try:
+            value = float(eval_expression(expr, agg).iloc[0])
+            out[name] = (None, "sonuç hesaplanamadı (bölen 0 ya da boş)") if value != value else (value, "")
+        except Exception as exc:  # kullanıcı ifadesi; hata metni gösterilir
+            out[name] = (None, str(exc))
+    return out
+
+
+DASH_FIELDS = ("measure", "agg", "date_col", "period", "dim", "filter_cols", "top_n", "formulas")
+
+
+def dashboard_config_to_json(cfg: dict) -> str:
+    import json
+
+    return json.dumps({k: cfg.get(k) for k in DASH_FIELDS}, ensure_ascii=False, indent=2)
+
+
+def dashboard_config_from_json(text: str) -> dict:
+    """Kayıtlı dashboard ayarı. Bilinmeyen alan ya da yanlış tür varsa ValueError verir."""
+    import json
+
+    try:
+        d = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Dashboard ayarı geçerli JSON değil: {exc.msg}") from exc
+    if not isinstance(d, dict):
+        raise ValueError("Dashboard ayarı bir nesne (sözlük) olmalı.")
+    unknown = sorted(set(d) - set(DASH_FIELDS))
+    if unknown:
+        raise ValueError(f"Bilinmeyen dashboard alanları: {', '.join(unknown)}")
+    types = {"measure": str, "agg": str, "date_col": str, "period": str, "dim": str, "top_n": int,
+             "filter_cols": list, "formulas": dict}
+    for key, typ in types.items():
+        if key in d and d[key] is not None and not isinstance(d[key], typ):
+            raise ValueError(f"'{key}' alanı {typ.__name__} türünde olmalı.")
+    return d
