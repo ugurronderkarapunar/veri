@@ -1,0 +1,60 @@
+import io
+
+import numpy as np
+import pandas as pd
+from openpyxl import load_workbook
+
+from mlkit.export import to_excel_bytes, to_html_report
+from mlkit.insights import auto_insights
+
+
+def _sales():
+    rng = np.random.default_rng(0)
+    dates = pd.date_range("2025-01-01", periods=120, freq="D")
+    df = pd.DataFrame({"tarih": dates, "sube": rng.choice(["A", "B", "C"], 120, p=[0.8, 0.1, 0.1]),
+                       "tutar": rng.normal(100, 10, 120)})
+    df.loc[5, "tutar"] = np.nan
+    df.loc[7:21, "tutar"] = 5000.0          # %12 aşırı uç değer
+    return df
+
+
+def test_insights_mention_dominant_category_missing_and_outliers():
+    text = " ".join(auto_insights(_sales(), "tutar", dim="sube", date_col="tarih"))
+    assert "boş" in text
+    assert "uç değer" in text
+    assert "'A'" in text
+    assert "toplamın yarısından" in text
+
+
+def test_insights_always_returns_something():
+    df = pd.DataFrame({"x": [1.0, 1.0, 1.0, 1.0]})
+    assert auto_insights(df, "x")
+
+
+def test_excel_has_one_sheet_per_table():
+    data = to_excel_bytes({"Veri": _sales(), "Özet": pd.DataFrame({"a": [1]})})
+    wb = load_workbook(io.BytesIO(data))
+    assert wb.sheetnames == ["Veri", "Özet"]
+
+
+def test_excel_sheet_name_is_truncated():
+    data = to_excel_bytes({"x" * 40: pd.DataFrame({"a": [1]})})
+    assert len(load_workbook(io.BytesIO(data)).sheetnames[0]) <= 31
+
+
+def test_html_report_escapes_content():
+    html_text = to_html_report("<script>x</script>", {"Toplam": "1.000"}, ["<b>not</b>"],
+                               {"Tablo": pd.DataFrame({"a": ["<i>"]})})
+    assert "<script>x</script>" not in html_text
+    assert "&lt;script&gt;" in html_text
+    assert "&lt;b&gt;not&lt;/b&gt;" in html_text
+
+
+def test_partial_last_month_is_not_compared():
+    dates = list(pd.date_range("2025-01-01", "2025-01-31", freq="D")) + \
+            list(pd.date_range("2025-02-01", "2025-02-28", freq="D")) + \
+            list(pd.date_range("2025-03-01", "2025-03-10", freq="D"))   # mart yarım
+    df = pd.DataFrame({"tarih": dates, "tutar": [10.0] * len(dates)})
+    text = " ".join(auto_insights(df, "tutar", date_col="tarih"))
+    assert "Son ay (2025-03) eksik" in text
+    assert "2025-03) öncekine" not in text

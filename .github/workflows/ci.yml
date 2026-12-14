@@ -17,7 +17,7 @@ jobs:
       - name: Bağımlılıklar
         run: |
           pip install -r requirements.txt
-          pip install pytest httpx ruff fastapi
+          pip install pytest ruff
       - name: Lint
         run: ruff check src tests app.py
       - name: Testler

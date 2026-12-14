@@ -1,11 +1,7 @@
-"""mlkit: sınıflandırma için tek pipeline, kod hamallığı yok.
+"""mlkit: veri analistliği aracı. Yükle → standartlaştır → dashboard → içgörü → dışa aktar."""
+from .dashboard import apply_filters, breakdown, kpi, trend
+from .insights import auto_insights
+from .standardize import StandardRules, propose_rules, standardize
 
-Kullanım:
-    from mlkit import PipelineConfig, run
-    cfg = PipelineConfig(target="Gecikti", positive_class=1, fn_cost=5, fp_cost=1)
-    result = run(cfg, df)
-"""
-from .config import CustomFeature, PipelineConfig
-from .runner import RunResult, run
-
-__all__ = ["CustomFeature", "PipelineConfig", "RunResult", "run"]
+__all__ = ["StandardRules", "apply_filters", "auto_insights", "breakdown", "kpi", "propose_rules",
+           "standardize", "trend"]

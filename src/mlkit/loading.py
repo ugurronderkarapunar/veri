@@ -44,9 +44,14 @@ def read_table(name: str, data: bytes, sheet: str | None = None) -> pd.DataFrame
             raise TableLoadError(_engine_message(name)) from exc
         except Exception as exc:
             raise TableLoadError(f"Excel dosyası okunamadı: {exc}") from exc
+    if b"\x00" in data[:4096]:
+        raise TableLoadError("Bu dosya bir CSV ya da Excel tablosu gibi görünmüyor (ikili içerik bulundu).")
     for enc in CSV_ENCODINGS:
         try:
-            return pd.read_csv(io.BytesIO(data), sep=None, engine="python", encoding=enc)
+            df = pd.read_csv(io.BytesIO(data), sep=None, engine="python", encoding=enc)
+            if df.empty:
+                raise TableLoadError("Dosyada veri satırı bulunamadı.")
+            return df
         except UnicodeDecodeError:
             continue
         except Exception as exc:

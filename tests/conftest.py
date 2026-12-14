@@ -1,8 +1,8 @@
 import pytest
 
-from mlkit.sample import make_sample_data
+from mlkit.sample import make_sales_sample
 
 
 @pytest.fixture
-def df():
-    return make_sample_data()
+def sales_raw():
+    return make_sales_sample()

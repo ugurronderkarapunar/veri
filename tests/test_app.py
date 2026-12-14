@@ -8,59 +8,45 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 APP = Path(__file__).resolve().parents[1] / "app.py"
 
 
-def test_app_renders_without_data():
+def _sample_app():
+    at = AppTest.from_file(str(APP), default_timeout=120).run()
+    at.sidebar.checkbox[0].check().run()
+    return at
+
+
+def test_app_asks_for_data_first():
     at = AppTest.from_file(str(APP), default_timeout=60).run()
     assert not at.exception
     assert any("Soldan bir dosya" in i.value for i in at.info)
 
 
-def test_sample_toggle_shows_config_form():
-    at = AppTest.from_file(str(APP), default_timeout=60).run()
-    at.sidebar.checkbox[0].check().run()
+def test_sample_flow_renders_all_sections():
+    at = _sample_app()
     assert not at.exception
-    assert len(at.button) >= 1
+    headers = [h.value for h in at.header]
+    for title in ["2. Standartlaştırma", "3. Veri kalitesi", "4. Dashboard", "5. İçgörüler", "6. Dışa aktarma"]:
+        assert title in headers, title
 
 
-def test_training_flow_renders_results_without_exception():
-    at = AppTest.from_file(str(APP), default_timeout=300).run()
-    at.sidebar.checkbox[0].check().run()
-    mode = [r for r in at.sidebar.radio if r.label == "Çalışma modu"][0]
-    mode.set_value("Manuel (tam kontrol)").run()
-    train = [b for b in at.button if "Modeli eğit" in b.label]
-    assert train, "eğitim düğmesi yok"
-    train[0].click().run()
-    approve = [b for b in at.button if "Onayla ve eğit" in b.label]
-    assert approve, "onay düğmesi yok"
-    approve[0].click().run()
+def test_dashboard_responds_to_measure_and_dimension_choice():
+    at = _sample_app()
+    sel = lambda label: [s for s in at.selectbox if s.label == label][0]  # noqa: E731
+    sel("Ölçü (sayı)").set_value("tutar_tl").run()
+    sel("Kırılım (kategori)").set_value("sube_adi").run()
     assert not at.exception
-    assert any(h.value == "3. Sonuçlar" for h in at.header)
+    assert any(m.label == "Toplam tutar_tl" for m in at.metric)
+    assert any("sube_adi" in d.value.columns for d in at.dataframe), "kırılım tablosu yok"
 
 
-def test_auto_flow_renders_results_without_exception():
-    at = AppTest.from_file(str(APP), default_timeout=300).run()
-    at.sidebar.checkbox[0].check().run()
-    auto = [b for b in at.button if "Otomatik eğit" in b.label]
-    assert auto, "otomatik eğitim düğmesi yok"
-    auto[0].click().run()
-    assert not at.exception
-    assert any(h.value == "3. Sonuçlar" for h in at.header)
+def test_export_offers_downloads():
+    at = _sample_app()
+    labels = [b.label for b in at.get("download_button")]
+    assert "Excel indir (.xlsx)" in labels
+    assert "HTML rapor indir" in labels
+    assert "Standart kuralları indir" in labels
 
 
-def test_classification_prediction_dashboard_shows_sliders_and_gauge():
-    at = AppTest.from_file(str(APP), default_timeout=300).run()
-    at.sidebar.checkbox[0].check().run()
-    [b for b in at.button if "Otomatik eğit" in b.label][0].click().run()
-    assert not at.exception
-    assert any(h.value == "5. Tahmin paneli" for h in at.header)
-    assert len(at.slider) > 0, "tahmin paneli kaydırıcı göstermiyor"
-
-
-def test_regression_auto_shows_prediction_dashboard():
-    at = AppTest.from_file(str(APP), default_timeout=300).run()
-    at.sidebar.checkbox[0].check().run()
-    [r for r in at.sidebar.radio if r.label == "Görev türü"][0].set_value("Regresyon").run()
-    # Form içindeki değerler yalnızca gönderme ile işlenir: değeri ayarlayıp hemen düğmeye tıklıyoruz
-    [s for s in at.selectbox if s.label.startswith("Ne tahmin")][0].set_value("x1")
-    [b for b in at.button if "Otomatik eğit" in b.label][0].click().run()
-    assert not at.exception
-    assert any(s.value == "Tahmin paneli" for s in at.subheader)
+def test_insights_render_as_bullets():
+    at = _sample_app()
+    bullets = [m.value for m in at.markdown if m.value.startswith("- ")]
+    assert any("tekrar eden satır" in b for b in bullets)
