@@ -17,21 +17,24 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from mlkit import CustomFeature, PipelineConfig, run
-from mlkit.advanced import (backtest, class_weight_experiment, feature_stability,
-                            label_noise_test, nested_cv)
+from mlkit.advanced import backtest, class_weight_experiment, feature_stability, label_noise_test, nested_cv
+from mlkit.costs import choose_threshold, cost_curve
 from mlkit.coverage import coverage_summary
+from mlkit.evaluation import drift_table, local_effects, partial_dependence_table, subgroup_table
+from mlkit.forecast import ForecastConfig, run_forecast, walk_forward
 from mlkit.inputs import parse_matrix
 from mlkit.lags import add_lags
-from mlkit.regression import (REG_MODELS, RegressionConfig, regression_subgroup_table,
-                             run_regression, target_transform_experiment)
-from mlkit.forecast import ForecastConfig, run_forecast, walk_forward
-from mlkit.costs import choose_threshold, cost_curve
-from mlkit.evaluation import (drift_table, local_effects, partial_dependence_table,
-                              subgroup_table)
 from mlkit.loading import TableLoadError, is_excel, list_sheets, read_table
 from mlkit.models import AVAILABLE_MODELS
 from mlkit.persist import save_model
 from mlkit.predict import predict_table
+from mlkit.regression import (
+    REG_MODELS,
+    RegressionConfig,
+    regression_subgroup_table,
+    run_regression,
+    target_transform_experiment,
+)
 from mlkit.report import experiment_record, model_card, to_excel_bytes, to_markdown
 from mlkit.sample import make_sample_data
 
@@ -92,7 +95,7 @@ def column_notes(df: pd.DataFrame, source: str) -> dict:
         base = pd.DataFrame({"kolon": [str(c) for c in df.columns],
                              "açıklama": [""] * len(df.columns)})
         edited = st.data_editor(base, hide_index=True, disabled=["kolon"], key=f"notes_{source}")
-    return dict(zip(edited["kolon"], edited["açıklama"]))
+    return dict(zip(edited["kolon"], edited["açıklama"], strict=True))
 
 
 def config_form(df: pd.DataFrame):

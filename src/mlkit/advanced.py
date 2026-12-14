@@ -74,6 +74,7 @@ def feature_stability(cfg: PipelineConfig, df: pd.DataFrame, seeds=(1, 2, 3)):
     """Özellik seçimi farklı rastgele bölmelerde aynı kolonları seçiyor mu?
     Jaccard benzerliği 1'e yakınsa seçim kararlı; düşükse seçilen kolonlara güvenmeyin."""
     from itertools import combinations
+
     from .runner import _prepare, _split
     from .selection import select_features
 

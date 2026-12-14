@@ -48,7 +48,7 @@ def test_forecast_offset_is_reported():
 
 def test_small_data_disables_early_stopping():
     from mlkit.boost import EarlyStopWrapper
-    lgb = pytest.importorskip("lightgbm")
+    pytest.importorskip("lightgbm")
     from lightgbm import LGBMClassifier
     rng = np.random.default_rng(0)
     X = rng.normal(size=(80, 3))
@@ -62,8 +62,10 @@ def test_small_data_disables_early_stopping():
 @pytest.mark.skipif(importlib.util.find_spec("lightgbm") is None, reason="lightgbm kurulu değil")
 def test_large_data_uses_early_stopping_without_eval_warning():
     import warnings
-    from mlkit.boost import EarlyStopWrapper
+
     from lightgbm import LGBMClassifier
+
+    from mlkit.boost import EarlyStopWrapper
     rng = np.random.default_rng(0)
     X = rng.normal(size=(600, 4))
     y = (X[:, 0] + rng.normal(scale=0.5, size=600) > 0).astype(int)

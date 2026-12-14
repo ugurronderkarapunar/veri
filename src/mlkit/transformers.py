@@ -60,7 +60,7 @@ class BoolToFloat(BaseEstimator, TransformerMixin):
 
     def transform(self, X):
         X = _frame(X)
-        for c in X.columns[X.dtypes == bool]:
+        for c in X.columns[X.dtypes == "bool"]:
             X[c] = X[c].astype("float64")
         return X
 

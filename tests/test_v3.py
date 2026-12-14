@@ -5,7 +5,6 @@ import pandas as pd
 import pytest
 
 from mlkit import PipelineConfig, run
-from mlkit.advanced import feature_stability
 from mlkit.forecast import ForecastConfig, make_features, run_forecast, walk_forward
 from mlkit.regression import RegressionConfig, regression_subgroup_table, run_regression, target_transform_experiment
 
@@ -77,8 +76,9 @@ def test_log_target_rejects_negative():
 
 @pytest.mark.skipif(importlib.util.find_spec("lightgbm") is None, reason="lightgbm kurulu değil")
 def test_lightgbm_early_stopping_uses_validation(df):
-    from mlkit.boost import EarlyStopWrapper
     from lightgbm import LGBMClassifier
+
+    from mlkit.boost import EarlyStopWrapper
     X = df.drop(columns=["Gecikti", "kategori", "tarih", "x2_metin", "aktif"]).fillna(0).to_numpy()
     y = df["Gecikti"].to_numpy()
     w = EarlyStopWrapper(LGBMClassifier(n_estimators=1000, verbose=-1), rounds=10).fit(X, y)
@@ -88,8 +88,9 @@ def test_lightgbm_early_stopping_uses_validation(df):
 
 @pytest.mark.skipif(importlib.util.find_spec("xgboost") is None, reason="xgboost kurulu değil")
 def test_xgboost_early_stopping_runs(df):
-    from mlkit.boost import EarlyStopWrapper
     from xgboost import XGBClassifier
+
+    from mlkit.boost import EarlyStopWrapper
     X = df.drop(columns=["Gecikti", "kategori", "tarih", "x2_metin", "aktif"]).fillna(0).to_numpy()
     y = df["Gecikti"].to_numpy()
     w = EarlyStopWrapper(XGBClassifier(n_estimators=1000), rounds=10).fit(X, y)

@@ -1,6 +1,5 @@
 import dataclasses
 
-import numpy as np
 import pytest
 
 from mlkit import CustomFeature, PipelineConfig, run

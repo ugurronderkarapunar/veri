@@ -1,5 +1,4 @@
 import numpy as np
-import pandas as pd
 
 from mlkit import PipelineConfig, run
 from mlkit.evaluation import baseline_table, bootstrap_ci_table
