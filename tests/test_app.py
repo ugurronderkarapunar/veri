@@ -44,3 +44,23 @@ def test_auto_flow_renders_results_without_exception():
     auto[0].click().run()
     assert not at.exception
     assert any(h.value == "3. Sonuçlar" for h in at.header)
+
+
+def test_classification_prediction_dashboard_shows_sliders_and_gauge():
+    at = AppTest.from_file(str(APP), default_timeout=300).run()
+    at.sidebar.checkbox[0].check().run()
+    [b for b in at.button if "Otomatik eğit" in b.label][0].click().run()
+    assert not at.exception
+    assert any(h.value == "5. Tahmin paneli" for h in at.header)
+    assert len(at.slider) > 0, "tahmin paneli kaydırıcı göstermiyor"
+
+
+def test_regression_auto_shows_prediction_dashboard():
+    at = AppTest.from_file(str(APP), default_timeout=300).run()
+    at.sidebar.checkbox[0].check().run()
+    [r for r in at.sidebar.radio if r.label == "Görev türü"][0].set_value("Regresyon").run()
+    # Form içindeki değerler yalnızca gönderme ile işlenir: değeri ayarlayıp hemen düğmeye tıklıyoruz
+    [s for s in at.selectbox if s.label.startswith("Ne tahmin")][0].set_value("x1")
+    [b for b in at.button if "Otomatik eğit" in b.label][0].click().run()
+    assert not at.exception
+    assert any(s.value == "Tahmin paneli" for s in at.subheader)

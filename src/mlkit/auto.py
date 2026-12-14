@@ -15,6 +15,7 @@ from sklearn.metrics import roc_auc_score
 from .config import PipelineConfig
 from .models import AVAILABLE_MODELS
 from .privacy import pii_findings
+from .profile import MISSING_CAUTION, missing_features, outlier_features
 from .regression import REG_MODELS, RegressionConfig
 
 BUDGETS = {
@@ -142,6 +143,25 @@ def auto_plan(df: pd.DataFrame, target: str, *, fn_cost: float | None = None, fp
                 decisions.append(("sızıntı", f"Şu kolonlar hedefi tek başına neredeyse kusursuz tahmin ediyor: "
                                              f"{', '.join(leaks)}. Sızıntı olabilirler, modelden çıkarıldılar."))
 
+    # Boş değerler: model medyanla doldurur; oranı yüksek kolonlar için "boş mu" işareti de eklenir.
+    miss = missing_features(df, target, set(dropped))
+    if miss:
+        top = ", ".join(f"{c} (%{r * 100:.0f})" for c, r in miss[:3])
+        heavy = [c for c, r in miss if r > MISSING_CAUTION]
+        text = (f"Boş değer içeren kolonlar: {top}. Sayısallar medyanla, metinler 'Bilinmiyor' ile doldurulur. Boş oranı "
+                "%5'i geçen kolonlarda boşluğun kendisi ayrıca bir işaret olarak modele verilir.")
+        if heavy:
+            text += f" Şu kolonlarda boşluk çok yüksek (%{MISSING_CAUTION * 100:.0f}'in üstü): {', '.join(heavy)}; "\
+                    "bunları kullanmadan önce veri kaynağını kontrol edin."
+        decisions.append(("boş değerler", text))
+
+    # Aykırı değerler: eşiği aşan özellikler eğitim sınırlarına kırpılır (sızıntısız, yalnızca eğitimden öğrenilir).
+    outliers = outlier_features(df, target, set(dropped))
+    outlier_mode = "winsorize" if outliers else "none"
+    if outliers:
+        decisions.append(("aykırı değerler", f"Aşırı uç değerleri yoğun kolonlar: {', '.join(outliers)}. "
+                                              "Eğitim verisinin %1–%99 sınırına kırpılacak; test verisi eğitimi etkilemez."))
+
     b = BUDGETS[budget]
     decisions.append(("model bütçesi", f"'{budget}' bütçesi: {', '.join(b['models'])} modelleri, "
                                        f"{b['cv_folds']} kat CV, {b['search_iter']} arama denemesi."))
@@ -153,7 +173,7 @@ def auto_plan(df: pd.DataFrame, target: str, *, fn_cost: float | None = None, fp
                           .format(skew) if log_target else "Hedef dengeli; dönüşüm uygulanmadı."))
         cfg = RegressionConfig(target=target, drop_cols=tuple(dropped), models=tuple(
             m for m in b["models"] if m in REG_MODELS) or REG_MODELS, cv_folds=b["cv_folds"],
-            search_iter=b["search_iter"], seed=seed, log_target=log_target,
+            search_iter=b["search_iter"], seed=seed, log_target=log_target, outlier=outlier_mode,
             under_cost=fn_cost or 1.0, over_cost=fp_cost or 1.0)
         return AutoPlan(task=task, config=cfg, dropped=dropped, decisions=decisions)
 
@@ -199,5 +219,5 @@ def auto_plan(df: pd.DataFrame, target: str, *, fn_cost: float | None = None, fp
         target=target, drop_cols=tuple(dropped), time_col=time_col, group_col=group_col,
         models=b["models"], cv_folds=b["cv_folds"], search_iter=b["search_iter"],
         selection_metric=metric, fn_cost=fn, fp_cost=fp, capacity=capacity,
-        calibration=calib, seed=seed)
+        calibration=calib, outlier=outlier_mode, seed=seed)
     return AutoPlan(task=task, config=cfg, dropped=dropped, decisions=decisions)

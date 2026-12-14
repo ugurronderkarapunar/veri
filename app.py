@@ -23,7 +23,7 @@ from mlkit.auto import auto_plan
 from mlkit.costs import choose_threshold, cost_curve
 from mlkit.coverage import coverage_summary
 from mlkit.evaluation import drift_table, local_effects, partial_dependence_table, subgroup_table
-from mlkit.forecast import ForecastConfig, run_forecast, walk_forward
+from mlkit.forecast import ForecastConfig, auto_forecast, run_forecast, run_forecast_by_group, walk_forward
 from mlkit.gates import data_gate, forecast_gate
 from mlkit.guide import GLOSSARY, WIZARD_STEPS, wizard_step
 from mlkit.inputs import parse_matrix
@@ -496,42 +496,105 @@ def render_advanced(res, df: pd.DataFrame):
                         st.error(str(exc))
 
 
+def feature_inputs(df: pd.DataFrame, feats: list[str], prefix: str, clip: bool = False) -> dict:
+    """Her özellik için girdi: sayısallar kaydırıcı (eğitim verisinin aralığında), metinler seçim kutusu."""
+    values: dict = {}
+    cols = st.columns(3)
+    for i, col in enumerate(feats):
+        s_, slot, key = df[col], cols[i % 3], f"{prefix}{col}"
+        if pd.api.types.is_numeric_dtype(s_) and s_.nunique(dropna=True) > 2:
+            ser = pd.to_numeric(s_, errors="coerce").dropna()
+            if ser.empty:
+                values[col] = slot.number_input(col, value=0.0, key=key)
+                continue
+            lo, hi = (float(ser.quantile(0.01)), float(ser.quantile(0.99))) if clip else (float(ser.min()), float(ser.max()))
+            med = float(np.clip(ser.median(), lo, hi))
+            is_int = pd.api.types.is_integer_dtype(s_) or bool(np.all(np.mod(ser, 1) == 0))
+            if hi <= lo:
+                values[col] = slot.number_input(col, value=med, key=key)
+            elif is_int:
+                values[col] = slot.slider(col, int(np.floor(lo)), int(np.ceil(hi)), int(round(med)), step=1, key=key)
+            else:
+                values[col] = slot.slider(col, lo, hi, med, step=(hi - lo) / 200, key=key)
+        else:
+            uniq = list(pd.unique(s_.dropna()))
+            if 0 < len(uniq) <= 30:
+                values[col] = slot.selectbox(col, uniq, key=key, format_func=str)
+            else:
+                values[col] = slot.text_input(col, value=str(uniq[0]) if uniq else "", key=key)
+    return {k: (np.nan if isinstance(v, str) and v == "" else v) for k, v in values.items()}
+
+
+def _drivers_chart(importance: pd.DataFrame | None):
+    if importance is None or importance.empty:
+        return
+    top = importance.head(8)
+    st.markdown("**Genel olarak en etkili değişkenler (test üzerinde)**")
+    fig = go.Figure(go.Bar(x=top["önem"], y=top["kolon"], orientation="h", marker_color="#7c3aed"))
+    fig.update_layout(yaxis=dict(autorange="reversed"), height=300, template="plotly_white",
+                      margin=dict(l=10, r=10, t=10, b=10), xaxis_title="Skor düşüşü")
+    st.plotly_chart(fig, use_container_width=True)
+
+
 def render_predict(res, df: pd.DataFrame):
-    st.header("5. Tek kayıt tahmini")
+    """Tahmin paneli (sınıflandırma): değerleri kaydırın, tahmin ve olasılıklar anında güncellenir."""
+    st.header("5. Tahmin paneli")
+    st.caption("Değerleri kaydırıcılarla girin. Aralıklar eğitim verisine göre belirlendi; tahmin anında güncellenir.")
     cfg = res.config
     feats = [c for c in res.feature_columns if c not in cfg.drop_cols]
-    values = {}
-    with st.form("predict_form"):
-        cols = st.columns(3)
-        for i, col in enumerate(feats):
-            s, slot, key = df[col], cols[i % 3], f"in_{col}"
-            if pd.api.types.is_numeric_dtype(s) and s.nunique(dropna=True) > 2:
-                default = float(s.median()) if s.notna().any() else 0.0
-                values[col] = slot.number_input(col, value=default, key=key)
-            else:
-                uniq = list(pd.unique(s.dropna()))
-                if 0 < len(uniq) <= 30:
-                    values[col] = slot.selectbox(col, uniq, key=key, format_func=str)
-                else:
-                    values[col] = slot.text_input(col, value=str(uniq[0]) if uniq else "", key=key)
-        go_btn = st.form_submit_button("Tahmin et", type="primary")
-    if not go_btn:
-        return
-    row = pd.DataFrame([{k: (np.nan if isinstance(v, str) and v == "" else v) for k, v in values.items()}])
+    with st.expander("Girdiler", expanded=True):
+        values = feature_inputs(df, feats, "in_", clip=getattr(cfg, "outlier", "none") == "winsorize")
+    row = pd.DataFrame([values])
     proba = res.pipeline.predict_proba(row)[0]
     if res.problem_type == "binary":
         p = float(proba[1])
         pos_name = res.display_name(res.positive_label)
         neg_name = res.display_name(res.classes[0])
-        c1, c2 = st.columns(2)
-        c1.metric("Tahmin", pos_name if p >= res.threshold.threshold else neg_name)
-        c2.metric(f"{pos_name} olasılığı", f"%{p * 100:.1f}")
-        st.caption(f"Karar eşiği: {res.threshold.threshold:.2f} (maliyet tabanlı)")
+        thr = float(res.threshold.threshold)
+        k1, k2 = st.columns([1, 1])
+        k1.metric("Tahmin", pos_name if p >= thr else neg_name)
+        k1.caption(f"Karar eşiği: {thr:.2f} (maliyet tabanlı)")
+        fig = go.Figure(go.Indicator(mode="gauge+number", value=p * 100,
+                                     number={"suffix": "%"}, title={"text": f"{pos_name} olasılığı"},
+                                     gauge={"axis": {"range": [0, 100]}, "bar": {"color": "#2563eb"},
+                                            "threshold": {"line": {"color": "#dc2626", "width": 4}, "value": thr * 100}}))
+        fig.update_layout(height=260, margin=dict(l=20, r=20, t=40, b=10), template="plotly_white")
+        k2.plotly_chart(fig, use_container_width=True)
     else:
         idx = int(np.argmax(proba))
         st.metric("Tahmin", res.display_name(res.classes[idx]))
-        st.dataframe(pd.DataFrame({"sınıf": [res.display_name(c) for c in res.classes],
-                                   "olasılık": proba}), hide_index=True)
+        names = [res.display_name(c) for c in res.classes]
+        fig = go.Figure(go.Bar(x=proba * 100, y=names, orientation="h", marker_color="#2563eb"))
+        fig.update_layout(height=260, template="plotly_white", xaxis_title="Olasılık (%)",
+                          margin=dict(l=10, r=10, t=10, b=10), yaxis=dict(autorange="reversed"))
+        st.plotly_chart(fig, use_container_width=True)
+    _drivers_chart(res.importance)
+
+
+def render_reg_dashboard(rres, df: pd.DataFrame):
+    """Tahmin paneli (regresyon): tahmin, test verisindeki dağılım içindeki yeri ve tipik hata."""
+    st.subheader("Tahmin paneli")
+    st.caption("Değerleri kaydırıcılarla girin. Sonuç, test verisindeki gerçek değerlerin dağılımı içinde gösterilir.")
+    cfg = rres.config
+    feats = [c for c in rres.feature_columns if c not in cfg.drop_cols]
+    with st.expander("Girdiler", expanded=True):
+        values = feature_inputs(df, feats, "rin_", clip=getattr(cfg, "outlier", "none") == "winsorize")
+    raw = float(np.asarray(rres.pipeline.predict(pd.DataFrame([values])))[0])
+    if cfg.log_target:
+        raw = float(np.expm1(raw))
+    pred = raw + rres.offset
+    ref = np.asarray(rres.test_pred["gerçek"], dtype=float)
+    pct = float(np.mean(ref < pred) * 100) if ref.size else float("nan")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Tahmin", f"{pred:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+    c2.metric("Test verisinde yeri", f"%{pct:.0f}", help="Gerçek değerlerin yüzde kaçı bu tahminin altında.")
+    c3.metric("Tipik hata (MAE)", f"{rres.test_metrics['MAE']:,.2f}")
+    fig = go.Figure(go.Histogram(x=ref, nbinsx=30, marker_color="#c4b5fd", name="Gerçek değerler"))
+    fig.add_vline(x=pred, line_color="#7c3aed", line_width=3)
+    fig.update_layout(height=260, template="plotly_white", margin=dict(l=10, r=10, t=10, b=10),
+                      xaxis_title=cfg.target, yaxis_title="Adet", showlegend=False)
+    st.plotly_chart(fig, use_container_width=True)
+    _drivers_chart(rres.importance)
 
 
 def render_batch(res):
@@ -646,67 +709,100 @@ def render_regression(df: pd.DataFrame):
                            "Sınıf ağırlığı regresyonda yoktur; bunun karşılığı budur.")
             except ValueError as exc:
                 st.error(str(exc))
+    render_reg_dashboard(res, df)
 
 
 def render_forecast(df: pd.DataFrame):
     st.header("Zaman serisi tahmini")
-    st.caption("Tek bir değer serisi (ör. günlük satış). Özellikler yalnızca geçmişten gelir; test, zaman sırasına göre son kısımdır. "
-               "Model, 'son değeri tekrarla' referansını geçmeli.")
+    st.caption("Özellikler yalnızca geçmişten gelir; test, zaman sırasına göre son kısımdır. "
+               "Model 'son değeri tekrarla' referansını geçmeli. Tahmin aralığı, test hatalarının %90'ını kapsar.")
     cols = list(df.columns)
     with st.form("fc_form"):
         c1, c2, c3 = st.columns(3)
         tcol = c1.selectbox("Zaman kolonu", cols)
         vcol = c2.selectbox("Tahmin edilecek değer", [c for c in cols if c != tcol])
-        horizon = c3.number_input("Tahmin ufku (adım)", min_value=1, value=1, step=1)
-        lags_txt = c1.text_input("Gecikmeler (adım, virgülle)", value="1,2,3,7")
-        wins_txt = c2.text_input("Kayan ortalama pencereleri (virgülle)", value="7")
-        season_txt = c3.text_input("Mevsim uzunluğu (ör. haftalık veri için 7, boş = yok)", value="7")
-        uc = c1.number_input("Eksik tahmin maliyeti (ör. stok tükenmesi)", min_value=0.0, value=1.0, key="fc_uc")
-        oc = c2.number_input("Fazla tahmin maliyeti (ör. fazla stok)", min_value=0.0, value=1.0, key="fc_oc")
-        models = st.multiselect("Modeller", list(REG_MODELS), default=list(REG_MODELS), key="fc_models")
+        gcol = c3.selectbox("Seri kolonu (birden çok seri, isteğe bağlı)", [None, *[c for c in cols if c not in (tcol, vcol)]],
+                            format_func=lambda c: "(yok)" if c is None else c)
+        auto = st.checkbox("Otomatik ayarla (önerilen)", value=True, key="fc_auto",
+                           help="Mevsimsellik, gecikmeler ve ufuk sistem tarafından seçilir ve gerekçeleriyle gösterilir.")
+        with st.expander("Elle ayarlar (otomatik kapalıyken kullanılır)"):
+            e1, e2, e3 = st.columns(3)
+            horizon = e1.number_input("Tahmin ufku (adım)", min_value=1, value=1, step=1)
+            lags_txt = e2.text_input("Gecikmeler (adım, virgülle)", value="1,2,3,7")
+            wins_txt = e3.text_input("Kayan ortalama pencereleri (virgülle)", value="7")
+            season_txt = e1.text_input("Mevsim uzunluğu (boş = yok)", value="7")
+            uc = e2.number_input("Eksik tahmin maliyeti (ör. stok tükenmesi)", min_value=0.0, value=1.0, key="fc_uc")
+            oc = e3.number_input("Fazla tahmin maliyeti (ör. fazla stok)", min_value=0.0, value=1.0, key="fc_oc")
+            models = st.multiselect("Modeller", list(REG_MODELS), default=list(REG_MODELS), key="fc_models")
         go_btn = st.form_submit_button("Zaman serisini eğit", type="primary")
     if not go_btn:
         return
     if not render_gate(forecast_gate(df, tcol, vcol)):
         return
     try:
-        cfg = ForecastConfig(
-            time_col=tcol, value_col=vcol, horizon=int(horizon),
-            lags=tuple(int(x) for x in lags_txt.split(",") if x.strip()),
-            windows=tuple(int(x) for x in wins_txt.split(",") if x.strip()),
-            seasonal_period=int(season_txt) if season_txt.strip() else None,
-            models=tuple(models), under_cost=uc, over_cost=oc)
+        if auto:
+            cfg, decisions = auto_forecast(df, tcol, vcol, under_cost=uc, over_cost=oc, models=tuple(models))
+            with st.expander("Sistemin verdiği kararlar", expanded=True):
+                for topic, text in decisions:
+                    st.markdown(f"**{topic.capitalize()}:** {text}")
+        else:
+            cfg = ForecastConfig(
+                time_col=tcol, value_col=vcol, horizon=int(horizon),
+                lags=tuple(int(x) for x in lags_txt.split(",") if x.strip()),
+                windows=tuple(int(x) for x in wins_txt.split(",") if x.strip()),
+                seasonal_period=int(season_txt) if season_txt.strip() else None,
+                models=tuple(models), under_cost=uc, over_cost=oc)
+        if gcol:
+            with st.status("Seriler tek tek eğitiliyor...", expanded=True) as status:
+                table = run_forecast_by_group(cfg, df, gcol)
+                status.update(label="Seriler tamamlandı", state="complete")
+            st.subheader("Seri bazında sonuçlar")
+            st.caption("Her seri ayrı eğitilir. Gözlemi az olan seriler atlanır ve nedeni yazılır.")
+            st.dataframe(table, hide_index=True, use_container_width=True)
+            return
         with st.status("Model eğitiliyor...", expanded=True) as status:
             res = run_forecast(cfg, df, progress=status.write)
             status.update(label="Eğitim tamamlandı", state="complete")
     except ValueError as exc:
         st.error(f"Zaman serisi başlatılamadı: {exc}")
         return
-    render_skill(skill_verdict(res.improvement_vs_naive, "son değeri tekrarlama"))
-    render_next_steps("iyi" if res.improvement_vs_naive >= 0.10 else "benzer" if res.improvement_vs_naive >= 0 else "kotu")
-    m = res.metrics
-    c = st.columns(5)
-    c[0].metric("En iyi model", res.best_model)
-    c[1].metric("MAE (test)", fmt(m["MAE"]))
-    c[2].metric("Naif MAE", fmt(res.naive_mae))
-    c[3].metric("Naife göre iyileşme", f"%{res.improvement_vs_naive * 100:.1f}")
-    c[4].metric("Sonraki değer tahmini", fmt(res.next_value), help=f"Zaman: {res.next_time}")
-    st.info(f"Karar payı: tahminlere {res.offset:+.3f} eklendi. Asimetrik maliyet (test): karar payı öncesi "
-            f"{res.cost_plain:.3f}, sonrası {res.cost_adjusted:.3f}.")
-    if res.seasonal_mae is not None:
-        st.caption(f"Mevsimsel naif MAE: {res.seasonal_mae:.3f}. Model bunun da üstünde olmalı.")
-    p = res.predictions
-    fig = go.Figure()
-    fig.add_scatter(x=p["zaman"], y=p["gerçek"], mode="lines", name="Gerçek")
-    fig.add_scatter(x=p["zaman"], y=p["tahmin"], mode="lines", name="Model")
-    fig.add_scatter(x=p["zaman"], y=p["naif tahmin"], mode="lines", name="Naif", line=dict(dash="dot"))
-    fig.update_layout(height=380, margin=dict(l=10, r=10, t=30, b=10), template="plotly_white",
-                      legend=dict(orientation="h", y=1.08, x=0), hovermode="x unified")
-    st.plotly_chart(fig, use_container_width=True)
-    st.subheader("Model karşılaştırması (CV MAE)")
-    st.dataframe(res.cv_table, hide_index=True)
-    with st.expander("Zamanla kayan sınama (kararlılık)"):
-        st.dataframe(walk_forward(cfg, df), hide_index=True)
+    tab_ozet, tab_model, tab_kararlilik = st.tabs(["Özet", "Model", "Kararlılık"])
+    with tab_ozet:
+        render_skill(skill_verdict(res.improvement_vs_naive, "son değeri tekrarlama"))
+        render_next_steps("iyi" if res.improvement_vs_naive >= 0.10 else "benzer" if res.improvement_vs_naive >= 0 else "kotu")
+        m = res.metrics
+        c = st.columns(5)
+        c[0].metric("En iyi model", res.best_model)
+        c[1].metric("MAE (test)", fmt(m["MAE"]))
+        c[2].metric("Naif MAE", fmt(res.naive_mae))
+        c[3].metric("Naife göre iyileşme", f"%{res.improvement_vs_naive * 100:.1f}")
+        c[4].metric("Sonraki değer tahmini", fmt(res.next_value), help=f"Zaman: {res.next_time}")
+        if res.interval:
+            st.info(f"Sonraki değer için aralık (%90): {fmt(res.interval[0])} ile {fmt(res.interval[1])} arası. "
+                    f"Aralık test hatalarından hesaplandı.")
+        st.caption(f"Karar payı: tahminlere {res.offset:+.3f} eklendi. Asimetrik maliyet (test): karar payı öncesi "
+                   f"{res.cost_plain:.3f}, sonrası {res.cost_adjusted:.3f}.")
+        p = res.predictions
+        fig = go.Figure()
+        fig.add_scatter(x=p["zaman"], y=p["gerçek"], mode="lines", name="Gerçek")
+        fig.add_scatter(x=p["zaman"], y=p["tahmin"], mode="lines", name="Model")
+        fig.add_scatter(x=p["zaman"], y=p["naif tahmin"], mode="lines", name="Naif", line=dict(dash="dot"))
+        if res.interval:
+            fig.add_scatter(x=[res.next_time], y=[res.next_value], mode="markers", name="Sonraki değer",
+                            marker=dict(size=12, color="#7c3aed"),
+                            error_y=dict(type="data", symmetric=False, array=[res.interval[1] - res.next_value],
+                                         arrayminus=[res.next_value - res.interval[0]]))
+        fig.update_layout(height=380, margin=dict(l=10, r=10, t=30, b=10), template="plotly_white",
+                          legend=dict(orientation="h", y=1.08, x=0), hovermode="x unified")
+        st.plotly_chart(fig, use_container_width=True)
+    with tab_model:
+        if res.seasonal_mae is not None:
+            st.caption(f"Mevsimsel naif MAE: {res.seasonal_mae:.3f}. Model bunun da üstünde olmalı.")
+        st.subheader("Model karşılaştırması (CV MAE)")
+        st.dataframe(res.cv_table, hide_index=True, use_container_width=True)
+    with tab_kararlilik:
+        st.caption("Zamanla kayan sınama: her katta o güne kadarki veriyle eğitim, sonraki blokta sınama.")
+        st.dataframe(walk_forward(cfg, df), hide_index=True, use_container_width=True)
 
 
 AUTO = "Otomatik (önerilen)"
@@ -761,6 +857,7 @@ def render_auto(df: pd.DataFrame, task: str):
         st.subheader("Sonuç (test)")
         st.dataframe(pd.Series(rres.test_metrics, name="değer").to_frame(), use_container_width=True)
         st.dataframe(rres.cv_table, hide_index=True)
+        render_reg_dashboard(rres, df)
         return
     with st.status("Otomatik eğitim çalışıyor...", expanded=True) as status:
         res = run(plan.config, df, progress=status.write)
