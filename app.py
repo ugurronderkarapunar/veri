@@ -98,49 +98,52 @@ def column_notes(df: pd.DataFrame, source: str) -> dict:
 def config_form(df: pd.DataFrame):
     st.header("2. Hedef ve ayarlar")
     with st.form("config_form"):
+        st.caption("Temel ayarlar yeterlidir. Gelişmiş ayarlar varsayılan değerlerle çalışır.")
         c1, c2, c3 = st.columns(3)
         target = c1.selectbox("Tahmin edilecek kolon", list(df.columns),
                               index=len(df.columns) - 1,
                               help="Varsayılan: son kolon. Sürekli sayılar sınıflandırma için uygun değildir.")
-        drop_cols = c2.multiselect("Modele girmeyecek kolonlar", list(df.columns))
-        time_col = c3.selectbox("Zaman kolonu (varsa)", [NO_TIME, *df.columns])
-        group = c1.selectbox("Grup kolonu (varsa)", [NO_GROUP, *df.columns],
+        time_col = c2.selectbox("Zaman kolonu (varsa)", [NO_TIME, *df.columns])
+        group = c3.selectbox("Grup kolonu (varsa)", [NO_GROUP, *df.columns],
                              help="Aynı kişi, ürün ya da cihaza ait satırlar. Bir grubun satırları ya hep eğitimde ya hep testte olur.")
         values = sorted(pd.unique(df[target].dropna()).tolist(), key=str)
-        pos = c2.selectbox("Yakalanmak istenen (pozitif) sınıf", [AUTO, *values],
+        pos = c1.selectbox("Yakalanmak istenen (pozitif) sınıf", [AUTO, *values],
                            format_func=lambda v: v if v == AUTO else str(v))
-        labels_text = c3.text_input("Sınıf adları", placeholder="0=Geç kalmadı, 1=Geç kaldı")
-        locale = c1.selectbox("Sayı biçimi", ["tr", "en"],
+        labels_text = c2.text_input("Sınıf adları", placeholder="0=Geç kalmadı, 1=Geç kaldı")
+        locale = c3.selectbox("Sayı biçimi", ["tr", "en"],
                               format_func=lambda v: "Türkçe (1.234 = bin)" if v == "tr" else "İngilizce (1,234 = bin)")
-        fn_cost = c2.number_input(
+        fn_cost = c1.number_input(
             "Kaçırma maliyeti (FN)", min_value=0.0, value=1.0,
             help="Gerçek olanı kaçırmanın bedeli (ör. kaçan müşteri başına kayıp TL). "
                  "1 ve 1 bırakılırsa iki hata eşit kabul edilir; gerçek iş maliyetini girmeniz önerilir.")
-        fp_cost = c3.number_input(
+        fp_cost = c2.number_input(
             "Yanlış alarm maliyeti (FP)", min_value=0.0, value=1.0,
             help="Olmayanı var sanmanın bedeli (ör. gereksiz inceleme süresi). "
                  "Eşit değilse eşik, pahalı hataya göre kayar. Maliyet nasıl tahmin edilir: docs/VERI_BILIMI_REHBERI.md, Bölüm 0.")
-        metric = c1.selectbox("Model seçim metriği", ["f1", "roc_auc", "pr_auc", "accuracy"])
-        cost_text = c2.text_input("Çok sınıflı maliyet matrisi (isteğe bağlı)",
-                                  placeholder="0 1 5 | 1 0 2 | 4 1 0",
-                                  help="Satır = gerçek sınıf, sütun = tahmin. Değerler boşlukla, satırlar '|' ile ayrılır. Sınıflar küçükten büyüğe sıralanır.")
-        cal = c3.selectbox("Olasılık kalibrasyonu", list(CAL_LABELS), format_func=CAL_LABELS.get,
-                           help="Olasılıkları gerçeğe yaklaştırır. Maliyet eşiği olasılığa dayandığı için önemlidir.")
-        enc = c1.selectbox("Kategorik kodlama", list(ENC_LABELS), format_func=ENC_LABELS.get)
-        outlier = c2.selectbox("Aşırı değerler", list(OUT_LABELS), format_func=OUT_LABELS.get)
-        cyc = c3.checkbox("Tarihlerde döngüsel özellikler (sin/cos)", value=False)
-        fsel = c1.checkbox("Otomatik özellik seçimi (permütasyon)", value=False,
-                           help="Yalnızca eğitim verisiyle çalışır. Gürültü kolonlarını eler.")
-        rules_text = st.text_area("Mantık kuralları (her satır bir kural)",
-                                  placeholder="yas >= 0\nteslim >= siparis", height=80)
+        metric = c3.selectbox("Model seçim metriği", ["f1", "roc_auc", "pr_auc", "accuracy"])
         models = st.multiselect("Aday modeller", list(AVAILABLE_MODELS),
                                 default=["logistic", "random_forest", "hist_gb"])
-        s1, s2, s3 = st.columns(3)
-        test_size = s1.slider("Test oranı", 0.1, 0.4, 0.2, 0.05)
-        cv_folds = s2.slider("CV kat sayısı", 3, 10, 5)
-        search_iter = s3.slider("Arama denemesi (model başına)", 2, 50, 10)
-        features_text = st.text_area("Kendi değişkenleriniz (her satır: ad = ifade)",
-                                     placeholder="oran = x1 / x2")
+        test_size = st.slider("Test oranı", 0.1, 0.4, 0.2, 0.05)
+
+        with st.expander("Gelişmiş ayarlar (isteğe bağlı)"):
+            a1, a2, a3 = st.columns(3)
+            drop_cols = a1.multiselect("Modele girmeyecek kolonlar", list(df.columns))
+            cal = a2.selectbox("Olasılık kalibrasyonu", list(CAL_LABELS), format_func=CAL_LABELS.get,
+                               help="Olasılıkları gerçeğe yaklaştırır. Maliyet eşiği olasılığa dayandığı için önemlidir.")
+            enc = a3.selectbox("Kategorik kodlama", list(ENC_LABELS), format_func=ENC_LABELS.get)
+            outlier = a1.selectbox("Aşırı değerler", list(OUT_LABELS), format_func=OUT_LABELS.get)
+            cyc = a2.checkbox("Tarihlerde döngüsel özellikler (sin/cos)", value=False)
+            fsel = a3.checkbox("Otomatik özellik seçimi (permütasyon)", value=False,
+                               help="Yalnızca eğitim verisiyle çalışır. Gürültü kolonlarını eler.")
+            cost_text = a1.text_input("Çok sınıflı maliyet matrisi", placeholder="0 1 5 | 1 0 2 | 4 1 0",
+                                      help="Satır = gerçek sınıf, sütun = tahmin. Değerler boşlukla, satırlar '|' ile ayrılır. Sınıflar küçükten büyüğe sıralanır.")
+            rules_text = st.text_area("Mantık kuralları (her satır bir kural)",
+                                      placeholder="yas >= 0\nteslim >= siparis", height=80)
+            features_text = st.text_area("Kendi değişkenleriniz (her satır: ad = ifade)",
+                                         placeholder="oran = x1 / x2")
+            s2, s3 = st.columns(2)
+            cv_folds = s2.slider("CV kat sayısı", 3, 10, 5)
+            search_iter = s3.slider("Arama denemesi (model başına)", 2, 50, 10)
         submitted = st.form_submit_button("Modeli eğit", type="primary")
 
     if not submitted:

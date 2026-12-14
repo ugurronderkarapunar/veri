@@ -19,3 +19,13 @@ def test_sample_toggle_shows_config_form():
     at.sidebar.checkbox[0].check().run()
     assert not at.exception
     assert len(at.button) >= 1
+
+
+def test_training_flow_renders_results_without_exception():
+    at = AppTest.from_file(str(APP), default_timeout=300).run()
+    at.sidebar.checkbox[0].check().run()
+    train = [b for b in at.button if "Modeli eğit" in b.label]
+    assert train, "eğitim düğmesi yok"
+    train[0].click().run()
+    assert not at.exception
+    assert any(h.value == "3. Sonuçlar" for h in at.header)

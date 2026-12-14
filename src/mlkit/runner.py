@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.metrics import (accuracy_score, average_precision_score, brier_score_loss,
                              confusion_matrix, f1_score, precision_score, recall_score,
                              roc_auc_score)
@@ -59,6 +60,12 @@ class RunResult:
     brier: float | None = None              # olasılık kalitesi (düşük = iyi)
     calibration: pd.DataFrame | None = None # kalibrasyon tablosu
     importance: pd.DataFrame | None = None  # permütasyon önemi
+    test_X: pd.DataFrame | None = None      # test girdileri (alt grup, kısmi bağımlılık için)
+    test_y: np.ndarray | None = None        # test etiketleri (kodlanmış)
+    test_proba: np.ndarray | None = None    # test olasılıkları (kalibrasyon sonrası)
+    reference: pd.DataFrame | None = None   # eğitim girdileri (kayma ve tek kayıt karşılaştırması)
+    brier_raw: float | None = None          # kalibrasyon öncesi Brier (yalnızca kalibrasyon seçiliyse)
+    suspects: pd.DataFrame | None = None    # şüpheli etiketler (insan incelemesi için, otomatik değiştirilmez)
 
     def display_name(self, value) -> str:
         return self.labels.get(value, str(value))
@@ -84,11 +91,18 @@ def run(config: PipelineConfig, df: pd.DataFrame, progress=None) -> RunResult:
         config, X_train, y_train, cv, scoring, groups, progress)
     best_pipe = search.best_estimator_
 
-    oof = y_oof = None
+    brier_raw = None
+    if binary and config.calibration != "none":
+        # Kalibrasyon: ham modelin test Brier'ı raporlanır, sonra olasılıklar düzeltilir (iç CV ile).
+        brier_raw = float(brier_score_loss(y_test, best_pipe.predict_proba(X_test)[:, 1]))
+        best_pipe = CalibratedClassifierCV(best_pipe, method=config.calibration, cv=3).fit(X_train, y_train)
+
+    oof = y_oof = suspects = None
     threshold = None
     if binary:
-        oof, y_oof = _oof_proba(best_pipe, X_train, y_train, cv, groups)
+        oof, y_oof, oof_rows = _oof_proba(best_pipe, X_train, y_train, cv, groups)
         threshold = choose_threshold(y_oof, oof, config.fn_cost, config.fp_cost)
+        suspects = _suspect_labels(train, config.target, oof, y_oof, oof_rows)
 
     metrics, cm = _evaluate(best_pipe, X_test, y_test, threshold, binary, config)
     extras = _reliability(best_pipe, X_test, y_test, threshold, binary, config)
@@ -99,7 +113,10 @@ def run(config: PipelineConfig, df: pd.DataFrame, progress=None) -> RunResult:
         findings=findings, cv_table=cv_table, best_model=best_name, best_params=best_params,
         threshold=threshold, test_metrics=metrics, confusion=cm, pipeline=best_pipe,
         n_train=len(train), n_test=len(test), split_info=split_info,
-        oof_proba=oof, oof_y=y_oof, feature_columns=list(X_train.columns), **extras)
+        oof_proba=oof, oof_y=y_oof, feature_columns=list(X_train.columns),
+        suspects=suspects, test_X=X_test, test_y=y_test,
+        test_proba=best_pipe.predict_proba(X_test), reference=X_train, brier_raw=brier_raw,
+        **extras)
 
 
 def _prepare(cfg: PipelineConfig, df: pd.DataFrame) -> pd.DataFrame:
@@ -208,7 +225,28 @@ def _oof_proba(pipe, X: pd.DataFrame, y: np.ndarray, cv, groups=None):
         model = clone(pipe).fit(X.iloc[tr], y[tr])
         oof[va] = model.predict_proba(X.iloc[va])[:, 1]
     mask = ~np.isnan(oof)
-    return oof[mask], y[mask]
+    return oof[mask], y[mask], np.flatnonzero(mask)
+
+
+SUSPECT_MAX_ROWS = 200
+SUSPECT_MAX_TRUE_PROBA = 0.05
+
+
+def _suspect_labels(train: pd.DataFrame, target: str, oof: np.ndarray, y: np.ndarray,
+                    rows: np.ndarray) -> pd.DataFrame:
+    """Çapraz doğrulamada model, verilen etiketin olasılığını çok düşük (<%5) bulduğu satırlar.
+
+    Bunlar etiket hatası ya da alışılmadık kayıt olabilir. Etiketler otomatik değiştirilmez.
+    """
+    p_true = np.where(y == 1, oof, 1.0 - oof)
+    keep = np.flatnonzero(p_true < SUSPECT_MAX_TRUE_PROBA)
+    if keep.size == 0:
+        return pd.DataFrame(columns=[target, "etiketin_olasiligi"])
+    keep = keep[np.argsort(p_true[keep])][:SUSPECT_MAX_ROWS]
+    out = train.iloc[rows[keep]][[target]].copy()
+    out.insert(0, "satir", train.index[rows[keep]])
+    out["etiketin_olasiligi"] = np.round(p_true[keep], 4)
+    return out.reset_index(drop=True)
 
 
 def _evaluate(model, X, y, threshold, binary, cfg):
