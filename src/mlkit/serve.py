@@ -1,7 +1,9 @@
 """Model servisi (FastAPI). Eğitilmiş bir .joblib modelini HTTP üzerinden tahmin için sunar.
 
 Çalıştırma:
-    MLKIT_MODEL_PATH=model/mlkit_model.joblib uvicorn mlkit.serve:app --port 8000
+    MLKIT_MODEL_PATH=model/mlkit_model.joblib MLKIT_API_KEY=gizli-anahtar uvicorn mlkit.serve:app --port 8000
+
+Canlıda MLKIT_API_KEY mutlaka ayarlanmalı; yoksa /predict herkese açık olur.
 
 Uç noktalar:
     GET  /health   servis ve model durumu
@@ -19,13 +21,14 @@ from typing import Any
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .persist import load_model
-from .predict import predict_table
-
 try:
-    from fastapi import FastAPI, HTTPException
+    from fastapi import Depends, FastAPI, HTTPException, Security
+    from fastapi.security import APIKeyHeader
 except ImportError as exc:  # pragma: no cover - servis bağımlılığı isteğe bağlıdır
     raise ImportError("Servis için: pip install 'mlkit[serve]'") from exc
+
+from .persist import load_model
+from .predict import predict_table
 
 MAX_ROWS_PER_REQUEST = 10_000
 
@@ -34,8 +37,14 @@ class PredictRequest(BaseModel):
     rows: list[dict[str, Any]] = Field(..., min_length=1, max_length=MAX_ROWS_PER_REQUEST)
 
 
-def create_app(model_path: str | None) -> FastAPI:
+def create_app(model_path: str | None, api_key: str | None = None) -> FastAPI:
+    """api_key verilirse /predict ve /model yalnızca X-API-Key başlığıyla çalışır (/health açık kalır)."""
     app = FastAPI(title="mlkit", version="0.1.0")
+    header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+    def check_key(key: str | None = Security(header)):
+        if api_key and key != api_key:
+            raise HTTPException(401, "Geçersiz veya eksik X-API-Key")
     state: dict[str, Any] = {"res": None, "warnings": []}
     if model_path:
         res, warnings = load_model(Path(model_path).read_bytes())
@@ -50,7 +59,7 @@ def create_app(model_path: str | None) -> FastAPI:
     def health():
         return {"status": "ok", "model_loaded": state["res"] is not None}
 
-    @app.get("/model")
+    @app.get("/model", dependencies=[Depends(check_key)])
     def model_info():
         res = loaded()
         info = {
@@ -67,7 +76,7 @@ def create_app(model_path: str | None) -> FastAPI:
             info["threshold"] = res.threshold.threshold
         return info
 
-    @app.post("/predict")
+    @app.post("/predict", dependencies=[Depends(check_key)])
     def predict(req: PredictRequest):
         res = loaded()
         X = pd.DataFrame(req.rows)
@@ -81,4 +90,4 @@ def create_app(model_path: str | None) -> FastAPI:
     return app
 
 
-app = create_app(os.environ.get("MLKIT_MODEL_PATH"))
+app = create_app(os.environ.get("MLKIT_MODEL_PATH"), api_key=os.environ.get("MLKIT_API_KEY") or None)

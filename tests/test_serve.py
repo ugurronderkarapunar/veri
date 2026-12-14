@@ -49,3 +49,12 @@ def test_missing_column_is_422(model_file):
 def test_empty_rows_rejected(model_file):
     client = TestClient(create_app(str(model_file)))
     assert client.post("/predict", json={"rows": []}).status_code == 422
+
+
+def test_api_key_required_when_configured(model_file):
+    client = TestClient(create_app(str(model_file), api_key="gizli-123"))
+    body = {"rows": [{"x": 1.0, "z": 0.0}]}
+    assert client.get("/health").status_code == 200
+    assert client.post("/predict", json=body).status_code == 401
+    assert client.post("/predict", json=body, headers={"X-API-Key": "yanlış"}).status_code == 401
+    assert client.post("/predict", json=body, headers={"X-API-Key": "gizli-123"}).status_code == 200
