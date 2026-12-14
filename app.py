@@ -39,7 +39,7 @@ from mlkit.regression import (
 )
 from mlkit.report import experiment_record, model_card, to_excel_bytes, to_markdown
 from mlkit.sample import make_sample_data
-from mlkit.suggest import decision_summary, prep_suggestions
+from mlkit.suggest import RULE_EXPLANATIONS, baseline_verdict, decision_summary, prep_suggestions
 
 NO_TIME, NO_GROUP, AUTO = "(yok)", "(yok)", "(otomatik)"
 CACHE_SIZE = 3
@@ -197,8 +197,26 @@ def train_and_store(cfg: PipelineConfig, df: pd.DataFrame):
     st.session_state.setdefault("history", []).append(experiment_record(res, fingerprint))
 
 
+def render_verdict(res):
+    """İlk kapı: model basit kurallardan iyi mi? Teknik olmayan kullanıcı için en önemli karar cümlesi."""
+    if res.problem_type != "binary" or res.baseline is None:
+        return
+    v = baseline_verdict(res.baseline)
+    show = {"iyi": st.success, "benzer": st.warning, "kotu": st.error}[v["level"]]
+    show(f"**{v['title']}.** {v['body']}")
+    with st.expander("Bu karşılaştırma nasıl yapıldı? (3 basit yöntem)"):
+        st.markdown("Her yöntem aynı test verisinde, aynı maliyet kuralıyla denendi:")
+        for _, row in res.baseline.iterrows():
+            st.markdown(f"- **{row['yöntem']}**: {RULE_EXPLANATIONS.get(row['yöntem'], '')} "
+                        f"Kaçırılan: {int(row['kaçırılan'])}, yanlış alarm: {int(row['yanlış alarm'])}, "
+                        f"toplam maliyet: {row['toplam maliyet']:.1f}.")
+        st.caption("Toplam maliyet = kaçırılan × kaçırma maliyeti + yanlış alarm × yanlış alarm maliyeti. "
+                   "Düşük maliyet daha iyidir.")
+
+
 def render_results(res, notes: dict):
     st.header("3. Sonuçlar")
+    render_verdict(res)
     lines = decision_summary(res)
     if lines:
         with st.container(border=True):
