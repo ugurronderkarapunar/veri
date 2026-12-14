@@ -44,3 +44,33 @@ def test_filters_by_list_and_range():
     f2 = apply_filters(df, {"tutar": (50.0, 200.0)})
     assert f2["tutar"].between(50, 200).all()
     assert len(apply_filters(df, {"sube": []})) == len(df)
+
+
+from mlkit.dashboard import breakdown_grouped, change_last, filter_dates, monthly_table  # noqa: E402
+
+
+def test_grouped_breakdown_keeps_total_and_adds_other():
+    df = pd.DataFrame({"sube": list("ABCDEFG") * 3, "tutar": np.arange(21, dtype=float)})
+    b = breakdown_grouped(df, "sube", "tutar", top=3)
+    assert len(b) == 4 and str(b.iloc[-1]["sube"]).startswith("Diğer")
+    assert b["değer"].sum() == pytest.approx(df["tutar"].sum())
+
+
+def test_change_last_returns_none_without_two_points():
+    assert change_last(pd.DataFrame({"dönem": [1], "değer": [5.0]})) is None
+    last, prev, pct = change_last(pd.DataFrame({"dönem": [1, 2], "değer": [100.0, 150.0]}))
+    assert pct == pytest.approx(50.0)
+
+
+def test_filter_dates_inclusive_end_day():
+    df = pd.DataFrame({"t": pd.to_datetime(["2025-01-01 10:00:00", "2025-01-31 23:00:00", "2025-02-01 00:00:00"]), "v": [1, 2, 3]})
+    out = filter_dates(df, "t", pd.Timestamp("2025-01-01").date(), pd.Timestamp("2025-01-31").date())
+    assert list(out["v"]) == [1, 2]
+
+
+def test_monthly_table_per_category_totals():
+    df = pd.DataFrame({"t": pd.to_datetime(["2025-01-02", "2025-01-03", "2025-02-01"]),
+                       "k": ["A", "A", "B"], "v": [10.0, 5.0, 7.0]})
+    m = monthly_table(df, "t", "v", "k")
+    row = m[(m["dönem"] == "2025-01") & (m["kategori"] == "A")].iloc[0]
+    assert row["toplam"] == 15.0 and row["adet"] == 2

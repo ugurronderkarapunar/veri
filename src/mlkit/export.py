@@ -34,3 +34,125 @@ def to_html_report(title: str, kpis: dict[str, str], insights: list[str], tables
         parts.append(f"<h2>{e(name)}</h2>{table.to_html(index=False, escape=True)}")
     parts.append("</body></html>")
     return "".join(parts)
+
+
+def to_interactive_html(title: str, monthly: pd.DataFrame, measure: str, dim: str | None,
+                        insights: list[str]) -> str:
+    """Tek dosya, çevrimdışı çalışan etkileşimli rapor (Plotly gömülü).
+    Kategori seçimi, Toplam/Ortalama geçişi ve çubuğa tıklayarak filtreleme vardır.
+    Veri ay × kategori toplamı olarak gömülür (ham veri gömülmez)."""
+    import json
+
+    from plotly.offline import get_plotlyjs
+
+    records = monthly.to_dict(orient="records")
+    payload = json.dumps({"measure": measure, "dim": dim or "", "rows": records, "insights": insights},
+                         ensure_ascii=False)
+    payload = payload.replace("</", "<\\/")  # </script> kaçışı: veri HTML'i bozamaz
+    e = html.escape
+    return (
+        "<!DOCTYPE html><html lang='tr'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>{e(title)}</title><style>{_REPORT_CSS}</style></head><body>"
+        "<header><div class='kicker'>Etkileşimli rapor</div>"
+        f"<h1>{e(title)}</h1><p class='sub'>Kategori seçin, çubuğa tıklayın, Toplam ile Ortalama arasında geçin.</p>"
+        "</header><main>"
+        "<section class='controls'><label>Kategori <select id='cat'></select></label>"
+        "<div class='seg' id='agg'><button data-v='toplam' class='on'>Toplam</button>"
+        "<button data-v='ortalama'>Ortalama</button></div></section>"
+        "<section class='kpis' id='kpis'></section>"
+        "<section class='grid'><div class='card'><div id='trend'></div></div>"
+        "<div class='card'><div id='bars'></div></div></section>"
+        "<section class='card'><h2>İçgörüler <small class='sub'>(tüm veri, kategori seçiminden bağımsız)</small></h2><ul id='ins'></ul></section>"
+        "</main>"
+        f"<script>{get_plotlyjs()}</script>"
+        f"<script id='data' type='application/json'>{payload}</script>"
+        f"<script>{_REPORT_JS}</script></body></html>"
+    )
+
+
+_REPORT_CSS = """
+:root{--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;--brand2:#7c3aed}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);
+background:linear-gradient(180deg,#f8fafc,#eef2ff 60%,#f8fafc);min-height:100vh}
+header{padding:2rem 2.5rem 1rem}.kicker{font-size:.75rem;letter-spacing:.12em;text-transform:uppercase;color:var(--brand);font-weight:700}
+h1{margin:.2rem 0;font-size:2rem;letter-spacing:-.02em}.sub{color:var(--muted);margin:0}
+main{padding:0 2.5rem 3rem;max-width:1200px}
+.controls{display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin:1rem 0}
+select{padding:.5rem .8rem;border-radius:12px;border:1px solid var(--line);background:#fff;font:inherit}
+.seg{display:inline-flex;background:#fff;border:1px solid var(--line);border-radius:999px;padding:3px}
+.seg button{border:0;background:none;padding:.45rem 1rem;border-radius:999px;font:inherit;cursor:pointer;color:var(--muted)}
+.seg button.on{background:linear-gradient(90deg,var(--brand),var(--brand2));color:#fff;font-weight:600}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:1rem;margin:1rem 0}
+.kpi,.card{background:#fff;border:1px solid var(--line);border-radius:20px;padding:1.1rem 1.25rem;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.kpi small{color:var(--muted);font-size:.8rem}.kpi b{display:block;font-size:1.6rem;margin-top:.25rem}
+.up{color:#059669}.down{color:#dc2626}
+.grid{display:grid;grid-template-columns:3fr 2fr;gap:1rem;margin-bottom:1rem}
+@media(max-width:820px){.grid{grid-template-columns:1fr}}
+h2{font-size:1.05rem;margin:0 0 .5rem}ul{margin:.3rem 0 0 1.1rem;padding:0;line-height:1.6}
+"""
+
+_REPORT_JS = """
+(function(){
+const D=JSON.parse(document.getElementById('data').textContent);
+const esc=t=>String(t).replace(/[<&>]/g,ch=>({'<':'&lt;','&':'&amp;','>':'&gt;'}[ch]));
+const fmt=v=>Number(v).toLocaleString('tr-TR',{maximumFractionDigits:2});
+const rows=D.rows;
+const months=[...new Set(rows.map(r=>r.dönem))].sort();
+const cats=[...new Set(rows.map(r=>r.kategori))].sort();
+const sel=document.getElementById('cat');
+sel.innerHTML='<option value="">Tümü</option>'+cats.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+if(!D.dim) sel.disabled=true;
+let agg='toplam', cat='';
+
+function monthSeries(){
+  const m={}; months.forEach(k=>m[k]={t:0,n:0});
+  rows.filter(r=>!cat||r.kategori===cat).forEach(r=>{m[r.dönem].t+=r.toplam; m[r.dönem].n+=r.adet;});
+  return months.map(k=>({d:k,t:m[k].t,n:m[k].n,v:agg==='toplam'?m[k].t:(m[k].n?m[k].t/m[k].n:0)}));
+}
+function renderKpis(s){
+  const T=s.reduce((a,b)=>a+b.t,0), N=s.reduce((a,b)=>a+b.n,0);
+  const last=s[s.length-1], prev=s[s.length-2];
+  let ch='—', cls='';
+  if(last&&prev&&prev.t){const c=(last.t-prev.t)/Math.abs(prev.t)*100; ch=(c>=0?'+':'')+c.toFixed(1)+'%'; cls=c>=0?'up':'down';}
+  const card=(l,v,c='')=>`<div class='kpi'><small>${esc(l)}</small><b class='${c}'>${v}</b></div>`;
+  document.getElementById('kpis').innerHTML=
+    card('Toplam '+D.measure,fmt(T))+card('Ortalama',N?fmt(T/N):'—')+card('Dolu kayıt',fmt(N))+card('Son ay değişimi',ch,cls);
+}
+function renderTrend(s){
+  const c=agg==='toplam'?'#2563eb':'#7c3aed';
+  Plotly.react('trend',[{x:s.map(r=>r.d),y:s.map(r=>r.v),type:'scatter',mode:'lines+markers',
+    line:{color:c,width:3,shape:'spline'},marker:{size:7,color:c},fill:'tozeroy',fillcolor:'rgba(37,99,235,.08)',
+    hovertemplate:'%{x}<br>%{y:,.2f}<extra></extra>'}],
+    {title:{text:D.measure+' · '+(agg==='toplam'?'toplam':'ortalama')+' (aylık)',font:{size:15}},height:340,
+     margin:{l:60,r:30,t:50,b:40},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',template:'plotly_white'},
+    {responsive:true,displayModeBar:false});
+}
+function categoryTotals(){
+  return cats.map(c=>{const r=rows.filter(x=>x.kategori===c);
+    const T=r.reduce((a,b)=>a+b.toplam,0), N=r.reduce((a,b)=>a+b.adet,0);
+    return {c, v: agg==='toplam'?T:(N?T/N:0)};}).sort((a,b)=>b.v-a.v);
+}
+function renderBars(){
+  const box=document.getElementById('bars');
+  if(!D.dim){box.innerHTML='<p class="sub">Kırılım için kategori kolonu seçilmedi.</p>';return;}
+  const t=categoryTotals();
+  const colors=t.map(x=>x.c===cat?'#7c3aed':'#93c5fd');
+  Plotly.react('bars',[{x:t.map(x=>x.v),y:t.map(x=>x.c),type:'bar',orientation:'h',marker:{color:colors},
+    hovertemplate:'%{y}: %{x:,.2f}<extra></extra>'}],
+    {title:{text:D.dim+' kırılımı (tıklayın)',font:{size:15}},height:Math.max(260,28*t.length+90),
+     margin:{l:130,r:30,t:50,b:30},yaxis:{autorange:'reversed',automargin:true},paper_bgcolor:'rgba(0,0,0,0)',
+     plot_bgcolor:'rgba(0,0,0,0)',template:'plotly_white'},{responsive:true,displayModeBar:false});
+  if(!box._bound){
+    box.on('plotly_click',ev=>{const c=ev.points[0].y; cat=(cat===c?'':c); sel.value=cat; render();});
+    box._bound=true;
+  }
+}
+function render(){ const s=monthSeries(); renderKpis(s); renderTrend(s); renderBars(); }
+sel.onchange=()=>{cat=sel.value; render();};
+document.querySelectorAll('#agg button').forEach(b=>b.onclick=()=>{
+  agg=b.dataset.v; document.querySelectorAll('#agg button').forEach(x=>x.classList.toggle('on',x===b)); render();});
+document.getElementById('ins').innerHTML=D.insights.map(i=>`<li>${esc(i)}</li>`).join('');
+render();
+})();
+"""

@@ -58,3 +58,14 @@ def test_partial_last_month_is_not_compared():
     text = " ".join(auto_insights(df, "tutar", date_col="tarih"))
     assert "Son ay (2025-03) eksik" in text
     assert "2025-03) öncekine" not in text
+
+
+def test_interactive_report_is_self_contained_and_escapes_data():
+    from mlkit.export import to_interactive_html
+    m = pd.DataFrame({"dönem": ["2025-01"], "kategori": ["</script><img>"], "toplam": [1.0], "adet": [1]})
+    page = to_interactive_html("Rapor", m, "tutar", "sube", ["</script>x"])
+    assert "plotly" in page.lower()
+    assert "application/json" in page
+    data_part = page.split("id='data'", 1)[1]
+    assert "</script><img>" not in data_part  # veri HTML'i kıramaz
+    assert page.count("<script") >= 3

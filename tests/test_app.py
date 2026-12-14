@@ -42,7 +42,7 @@ def test_export_offers_downloads():
     at = _sample_app()
     labels = [b.label for b in at.get("download_button")]
     assert "Excel indir (.xlsx)" in labels
-    assert "HTML rapor indir" in labels
+    assert "Etkileşimli HTML rapor" in labels
     assert "Standart kuralları indir" in labels
 
 

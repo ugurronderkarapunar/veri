@@ -14,8 +14,19 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from mlkit.dashboard import AGGS, PERIODS, apply_filters, breakdown, kpi, trend
-from mlkit.export import to_excel_bytes, to_html_report
+from mlkit.dashboard import (
+    AGGS,
+    PERIODS,
+    apply_filters,
+    breakdown,
+    breakdown_grouped,
+    change_last,
+    filter_dates,
+    kpi,
+    monthly_table,
+    trend,
+)
+from mlkit.export import to_excel_bytes, to_interactive_html
 from mlkit.guide import GLOSSARY
 from mlkit.insights import auto_insights
 from mlkit.loading import TableLoadError, is_excel, list_sheets, read_table
@@ -83,6 +94,29 @@ def parse_computed(text: str) -> dict:
     return out
 
 
+PALETTE = ["#2563eb", "#7c3aed", "#0891b2", "#db2777", "#d97706", "#059669", "#64748b"]
+
+
+def style_fig(fig, height: int, title: str | None = None):
+    """Tüm grafiklerde aynı, sade ve açık tema."""
+    fig.update_layout(template="plotly_white", height=height, paper_bgcolor="rgba(0,0,0,0)",
+                      plot_bgcolor="rgba(0,0,0,0)", margin=dict(l=10, r=20, t=50 if title else 20, b=30),
+                      font=dict(family="system-ui, -apple-system, Segoe UI, sans-serif", color="#0f172a"),
+                      title=dict(text=title, font=dict(size=15)) if title else None,
+                      hoverlabel=dict(bgcolor="#ffffff", font_size=13))
+    return fig
+
+
+@st.cache_data(show_spinner=False)
+def cached_read(name: str, data: bytes, sheet: str | None) -> pd.DataFrame:
+    return read_table(name, data, sheet)
+
+
+@st.cache_data(show_spinner=False)
+def cached_standardize(raw: pd.DataFrame, rules_json: str) -> tuple[pd.DataFrame, list[str]]:
+    return standardize(raw, StandardRules.from_json(rules_json))
+
+
 def section_standardize(raw: pd.DataFrame, key: str) -> tuple[pd.DataFrame, list[str], StandardRules]:
     st.header("2. Standartlaştırma")
     st.caption("Sistem önerileri uyguladı. Değiştirmek istediğiniz yeri düzenleyip 'Kuralları uygula' deyin. "
@@ -118,7 +152,7 @@ def section_standardize(raw: pd.DataFrame, key: str) -> tuple[pd.DataFrame, list
     rules = StandardRules(rename=rename, numeric=tuple(numeric), dates=tuple(dates),
                           drop_empty_rows=drop_empty, drop_duplicates=drop_dup,
                           computed=parse_computed(computed_text))
-    clean, log = standardize(raw, rules)
+    clean, log = cached_standardize(raw, rules.to_json())
     with st.expander(f"İşlem günlüğü ({len(log)} madde)", expanded=True):
         for line in log or ["Değişiklik yapılmadı."]:
             st.markdown(f"- {line}")
@@ -143,9 +177,20 @@ def section_quality(clean: pd.DataFrame):
                    + "; ".join(f"**{c}** ({why})" for c, why in pii))
 
 
+MEASURE_HINTS = ("tutar", "ciro", "satis", "satış", "gelir", "toplam", "miktar", "fiyat", "tutar")
+
+
+def guess_measure(numeric: list[str]) -> int:
+    """İş anlamı taşıyan bir ölçüyü öner (tutar, ciro, satış...). Bulunamazsa ilk sayısal kolon."""
+    for i, col in enumerate(numeric):
+        if any(h in col.lower() for h in MEASURE_HINTS):
+            return i
+    return 0
+
+
 def section_dashboard(clean: pd.DataFrame) -> dict | None:
     st.header("4. Dashboard")
-    numeric = [c for c in clean.select_dtypes("number").columns]
+    numeric = list(clean.select_dtypes("number").columns)
     dates = [c for c in clean.columns if pd.api.types.is_datetime64_any_dtype(clean[c])]
     cats = [c for c in clean.columns if not pd.api.types.is_numeric_dtype(clean[c])
             and not pd.api.types.is_datetime64_any_dtype(clean[c]) and 2 <= clean[c].nunique(dropna=True) <= 50]
@@ -153,45 +198,74 @@ def section_dashboard(clean: pd.DataFrame) -> dict | None:
         st.info("Ölçülebilir (sayısal) bir kolon yok. Standartlaştırma bölümünde metin sayı kolonlarını seçin.")
         return None
     c1, c2, c3, c4 = st.columns(4)
-    measure = c1.selectbox("Ölçü (sayı)", numeric, key="dash_measure")
+    measure = c1.selectbox("Ölçü (sayı)", numeric, index=guess_measure(numeric), key="dash_measure")
     agg = c2.selectbox("Toplama", list(AGGS), key="dash_agg")
-    date_col = c3.selectbox("Tarih kolonu", [NONE, *dates], key="dash_date")
+    date_col = c3.selectbox("Tarih kolonu", [NONE, *dates], index=1 if dates else 0, key="dash_date")
     period = c4.selectbox("Dönem", list(PERIODS), index=2, key="dash_period")
+    data = clean
+    dcol = None if date_col == NONE else date_col
+    if dcol:
+        d_all = pd.to_datetime(clean[dcol], errors="coerce").dropna()
+        if len(d_all):
+            lo, hi = d_all.min().date(), d_all.max().date()
+            rng = st.date_input("Tarih aralığı", value=(lo, hi), min_value=lo, max_value=hi, key="dash_range")
+            if isinstance(rng, tuple) and len(rng) == 2:
+                data = filter_dates(data, dcol, rng[0], rng[1])
     d1, d2 = st.columns(2)
     dim = d1.selectbox("Kırılım (kategori)", [NONE, *cats], key="dash_dim")
     filter_cols = d2.multiselect("Filtre kolonları", [c for c in cats if c != dim], key="dash_filter_cols")
     filters = {}
-    fcols = st.columns(max(1, len(filter_cols)))
-    for slot, col in zip(fcols, filter_cols, strict=False):
-        values = sorted(clean[col].dropna().astype(str).unique())
-        filters[col] = slot.multiselect(col, values, key=f"flt_{col}")
-    data = apply_filters(clean, {k: [v for v in vals] for k, vals in filters.items() if vals})
-    dcol = None if date_col == NONE else date_col
+    if filter_cols:
+        fcols = st.columns(len(filter_cols))
+        for slot, col in zip(fcols, filter_cols, strict=False):
+            values = sorted(clean[col].dropna().astype(str).unique())
+            chosen = slot.multiselect(col, values, key=f"flt_{col}")
+            if chosen:
+                filters[col] = chosen
+    data = apply_filters(data, filters)
     dim_col = None if dim == NONE else dim
+
+    t = trend(data, dcol, measure, agg=agg, period=period) if dcol else None
+    change = change_last(t) if t is not None else None
     k = st.columns(4)
-    k[0].metric(f"Toplam {measure}", fmt(kpi(data, measure, "toplam")))
+    delta = f"{change[2]:+.1f}% önceki döneme göre" if change else None
+    k[0].metric(f"Toplam {measure}", fmt(kpi(data, measure, "toplam")), delta=delta)
     k[1].metric("Ortalama", fmt(kpi(data, measure, "ortalama")))
-    k[2].metric("Dolu satır", f"{int(kpi(data, measure, 'adet')):,}".replace(",", "."))
+    k[2].metric("Dolu kayıt", f"{int(kpi(data, measure, 'adet')):,}".replace(",", "."))
     k[3].metric("Medyan", fmt(kpi(data, measure, "medyan")))
-    if dcol:
-        t = trend(data, dcol, measure, agg=agg, period=period)
-        fig = go.Figure(go.Scatter(x=t["dönem"], y=t["değer"], mode="lines+markers",
-                                   line=dict(color="#2563eb", width=3), marker=dict(size=7)))
-        fig.update_layout(height=340, template="plotly_white", margin=dict(l=10, r=10, t=30, b=10),
-                          title=f"{measure} ({agg}), {period} bazında")
-        st.plotly_chart(fig, use_container_width=True)
-    if dim_col:
-        b = breakdown(data, dim_col, measure, agg=agg)
-        left, right = st.columns([3, 2])
-        fig = go.Figure(go.Bar(x=b["değer"], y=b[dim_col], orientation="h", marker_color="#7c3aed",
-                               text=[f"%{p:.0f}" for p in b["pay %"]], textposition="outside"))
-        fig.update_layout(height=max(260, 28 * len(b)), template="plotly_white", margin=dict(l=10, r=40, t=30, b=10),
-                          yaxis=dict(autorange="reversed"), title=f"{dim_col} kırılımı")
-        left.plotly_chart(fig, use_container_width=True)
-        right.dataframe(b, hide_index=True, use_container_width=True)
-    with st.expander("Filtrelenmiş veri"):
-        st.caption(f"{len(data):,} satır".replace(",", "."))
+
+    tab_trend, tab_break, tab_data = st.tabs(["Trend", "Kırılım", "Veri"])
+    with tab_trend:
+        if t is None:
+            st.info("Trend için bir tarih kolonu seçin.")
+        elif t.empty:
+            st.info("Seçilen aralıkta tarihli veri yok.")
+        else:
+            fig = go.Figure(go.Scatter(x=t["dönem"], y=t["değer"], mode="lines+markers", name=agg,
+                                       line=dict(color=PALETTE[0], width=3, shape="spline"),
+                                       marker=dict(size=7), fill="tozeroy", fillcolor="rgba(37,99,235,0.08)",
+                                       hovertemplate="%{x|%d.%m.%Y}<br>%{y:,.2f}<extra></extra>"))
+            st.plotly_chart(style_fig(fig, 360, f"{measure} · {agg} ({period} bazında)"), use_container_width=True)
+    with tab_break:
+        if not dim_col:
+            st.info("Kırılım için bir kategori kolonu seçin.")
+        else:
+            top_n = st.slider("Gösterilecek kategori sayısı (kalanı 'Diğer')", 3, 30, 10, key="dash_topn")
+            b = breakdown_grouped(data, dim_col, measure, agg=agg, top=top_n)
+            left, right = st.columns([3, 2])
+            colors = [PALETTE[i % len(PALETTE)] if not str(v).startswith("Diğer") else "#cbd5e1"
+                      for i, v in enumerate(b[dim_col])]
+            fig = go.Figure(go.Bar(x=b["değer"], y=b[dim_col], orientation="h", marker_color=colors,
+                                   text=[f"%{p:.0f}" for p in b["pay %"]], textposition="outside",
+                                   hovertemplate="%{y}: %{x:,.2f}<extra></extra>"))
+            left.plotly_chart(style_fig(fig, max(280, 30 * len(b) + 60), f"{dim_col} kırılımı")
+                              .update_yaxes(autorange="reversed", automargin=True), use_container_width=True)
+            right.dataframe(b, hide_index=True, use_container_width=True)
+    with tab_data:
+        st.caption(f"{len(data):,} satır (filtreli)".replace(",", "."))
         st.dataframe(data.head(500), use_container_width=True)
+        st.download_button("Filtreli veriyi CSV indir", data.to_csv(index=False).encode("utf-8-sig"),
+                           file_name="filtreli_veri.csv", mime="text/csv", key="dl_csv")
     return {"data": data, "measure": measure, "agg": agg, "date": dcol, "dim": dim_col, "period": period}
 
 
@@ -210,24 +284,25 @@ def section_export(clean: pd.DataFrame, state: dict | None, log: list[str], rule
     if state is None:
         st.info("Dışa aktarmak için dashboard'da bir ölçü seçin.")
         return
-    data = state["data"]
+    data, measure, dim, dcol = state["data"], state["measure"], state["dim"], state["date"]
+    insights = auto_insights(data, measure, dim=dim, date_col=dcol, agg=state["agg"])
     tables = {"Temiz veri": clean}
-    if state["dim"]:
-        tables["Kırılım"] = breakdown(data, state["dim"], state["measure"], agg=state["agg"], top=1000)
-    summary = pd.DataFrame({"gösterge": ["Toplam", "Ortalama", "Adet (dolu)", "Medyan"],
-                            "değer": [kpi(data, state["measure"], a) for a in ("toplam", "ortalama", "adet", "medyan")]})
-    tables["Özet"] = summary
+    if dim:
+        tables["Kırılım"] = breakdown(data, dim, measure, agg=state["agg"], top=1000)
+    tables["Özet"] = pd.DataFrame({"gösterge": ["Toplam", "Ortalama", "Dolu kayıt", "Medyan"],
+                                   "değer": [kpi(data, measure, a) for a in ("toplam", "ortalama", "adet", "medyan")]})
     tables["Standartlaştırma günlüğü"] = pd.DataFrame({"işlem": log or ["Değişiklik yapılmadı."]})
-    excel = to_excel_bytes(tables)
-    kpis = {"Toplam": fmt(kpi(data, state["measure"], "toplam")), "Ortalama": fmt(kpi(data, state["measure"], "ortalama")),
-            "Satır": f"{len(data):,}".replace(",", ".")}
-    html_report = to_html_report(f"{state['measure']} raporu", kpis, auto_insights(
-        data, state["measure"], dim=state["dim"], date_col=state["date"], agg=state["agg"]), tables)
     c1, c2, c3 = st.columns(3)
-    c1.download_button("Excel indir (.xlsx)", excel, file_name="analiz.xlsx", key="dl_xlsx",
+    c1.download_button("Excel indir (.xlsx)", to_excel_bytes(tables), file_name="analiz.xlsx", key="dl_xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    c2.download_button("HTML rapor indir", html_report.encode("utf-8"), file_name="rapor.html", key="dl_html",
-                       mime="text/html")
+    if dcol:
+        monthly = monthly_table(data, dcol, measure, dim)
+        report = to_interactive_html(f"{measure} raporu", monthly, measure, dim, insights)
+        c2.download_button("Etkileşimli HTML rapor", report.encode("utf-8"), file_name="rapor.html",
+                           key="dl_html", mime="text/html",
+                           help="Tek dosya, internet gerekmez. Kategori seçimi ve grafik tıklama içerir.")
+    else:
+        c2.caption("Etkileşimli rapor için tarih kolonu gerekir.")
     c3.download_button("Standart kuralları indir", rules.to_json().encode("utf-8"), file_name="kurallar.json",
                        key="dl_rules", mime="application/json")
 
@@ -238,7 +313,7 @@ def load_source(use_sample: bool, upload, sheet) -> pd.DataFrame | None:
     if upload is None:
         return None
     try:
-        return read_table(upload.name, upload.getvalue(), sheet)
+        return cached_read(upload.name, upload.getvalue(), sheet)
     except TableLoadError as exc:
         st.error(str(exc))
         return None
