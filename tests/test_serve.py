@@ -56,5 +56,5 @@ def test_api_key_required_when_configured(model_file):
     body = {"rows": [{"x": 1.0, "z": 0.0}]}
     assert client.get("/health").status_code == 200
     assert client.post("/predict", json=body).status_code == 401
-    assert client.post("/predict", json=body, headers={"X-API-Key": "yanlış"}).status_code == 401
+    assert client.post("/predict", json=body, headers={"X-API-Key": "wrong-key"}).status_code == 401
     assert client.post("/predict", json=body, headers={"X-API-Key": "gizli-123"}).status_code == 200
