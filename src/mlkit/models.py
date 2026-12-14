@@ -6,6 +6,7 @@ from importlib.util import find_spec
 
 from sklearn.ensemble import ExtraTreesClassifier, HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.neural_network import MLPClassifier
 from sklearn.neighbors import KNeighborsClassifier
 
 from .boost import EarlyStopWrapper
@@ -21,6 +22,9 @@ _GRIDS: dict[str, dict[str, list]] = {
     "hist_gb": {"model__learning_rate": [0.03, 0.1, 0.3],
                 "model__max_depth": [None, 3, 5],
                 "model__max_iter": [100, 200]},
+    "mlp": {"model__hidden_layer_sizes": [(32,), (64, 32)],
+            "model__alpha": [1e-4, 1e-2],
+            "model__learning_rate_init": [1e-3, 1e-2]},
     "knn": {"model__n_neighbors": [3, 5, 11, 21],
             "model__weights": ["uniform", "distance"]},
 }
@@ -54,6 +58,10 @@ def build_estimator(name: str, class_weight: bool, seed: int):
                                               validation_fraction=0.1)
     if name == "knn":
         return KNeighborsClassifier()
+    if name == "mlp":
+        # Sinir ağı (tablo verisi için). Erken durdurma iç doğrulama kümesiyle çalışır.
+        return MLPClassifier(max_iter=500, early_stopping=True, n_iter_no_change=20,
+                             random_state=seed)
     if name == "lightgbm":
         from lightgbm import LGBMClassifier
         return EarlyStopWrapper(LGBMClassifier(n_estimators=1000, random_state=seed,
