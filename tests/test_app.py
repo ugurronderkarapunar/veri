@@ -29,6 +29,9 @@ def test_training_flow_renders_results_without_exception():
     train = [b for b in at.button if "Modeli eğit" in b.label]
     assert train, "eğitim düğmesi yok"
     train[0].click().run()
+    approve = [b for b in at.button if "Onayla ve eğit" in b.label]
+    assert approve, "onay düğmesi yok"
+    approve[0].click().run()
     assert not at.exception
     assert any(h.value == "3. Sonuçlar" for h in at.header)
 

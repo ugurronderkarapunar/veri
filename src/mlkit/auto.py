@@ -84,7 +84,8 @@ def detect_group_col(df: pd.DataFrame, target: str, exclude: set[str]) -> str | 
 
 def auto_plan(df: pd.DataFrame, target: str, *, fn_cost: float | None = None, fp_cost: float | None = None,
               capacity: float | None = None, budget: str = "standart", exclude: tuple = (),
-              seed: int = 42) -> AutoPlan:
+              keep_leaks: tuple = (), seed: int = 42) -> AutoPlan:
+    """keep_leaks: sızıntı şüphesi olan ama kullanıcının bilerek dahil ettiği kolonlar (otomatik çıkarılmaz)."""
     if target not in df.columns:
         raise ValueError(f"Hedef kolon yok: {target}")
     if budget not in BUDGETS:
@@ -126,7 +127,7 @@ def auto_plan(df: pd.DataFrame, target: str, *, fn_cost: float | None = None, fp
         if task == "binary":
             leaks = []
             for col in df.select_dtypes("number").columns:
-                if col == target or col in dropped:
+                if col == target or col in dropped or col in keep_leaks:
                     continue
                 pair = pd.DataFrame({"x": df[col], "y": df[target]}).dropna()
                 if len(pair) < 30 or pair["y"].nunique() < 2:

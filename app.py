@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
@@ -26,6 +27,7 @@ from mlkit.forecast import ForecastConfig, run_forecast, walk_forward
 from mlkit.gates import data_gate
 from mlkit.inputs import parse_matrix
 from mlkit.lags import add_lags
+from mlkit.leak import leak_candidates
 from mlkit.loading import TableLoadError, is_excel, list_sheets, read_table
 from mlkit.models import AVAILABLE_MODELS
 from mlkit.persist import load_model, save_model
@@ -214,6 +216,27 @@ def render_gate(gate: dict) -> bool:
         for c in gate["kontroller"]:
             st.markdown(f"{GATE_ICON[c['durum']]} **{c['kontrol']}:** {c['açıklama']}")
     return gate["durum"] != "kapalı"
+
+
+def render_leak_gate(df: pd.DataFrame, target: str, key: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Sızıntı kapısı. Şüpheli kolonları gösterir, kullanıcı her biri için kararını verir.
+
+    Dönen: (modelden çıkarılacaklar, bilerek dahil edilecekler). Varsayılan karar: çıkar.
+    """
+    cands = leak_candidates(df, target)
+    if not cands:
+        return (), ()
+    st.warning("Sızıntı şüphesi: aşağıdaki kolonlar hedefi tek başına neredeyse kusursuz ayırıyor. "
+               "Bu, kolonun tahmin anından sonra oluşmuş olabileceği anlamına gelir. Varsayılan karar: çıkar.")
+    removed, kept = [], []
+    for col, auc in cands:
+        choice = st.radio(f"**{col}** (tek başına AUC {auc:.3f})",
+                          ["Modelden çıkar (önerilen)", "Bilerek dahil et (tahmin anında biliniyor)"],
+                          key=f"{key}_{col}", horizontal=True)
+        (kept if choice.startswith("Bilerek") else removed).append(col)
+    if kept:
+        st.caption("Bilerek dahil edilen kolonlar, sonuçlar gerçekte olduğundan iyi görünebilir.")
+    return tuple(removed), tuple(kept)
 
 
 def render_verdict(res):
@@ -678,9 +701,10 @@ def render_auto(df: pd.DataFrame, task: str):
         return
     if not render_gate(data_gate(df, target)):
         return
+    removed, kept = render_leak_gate(df, target, key="auto_leak")
     try:
         plan = auto_plan(df, target, fn_cost=fn_cost, fp_cost=fp_cost, capacity=capacity,
-                         budget=budget, exclude=tuple(exclude))
+                         budget=budget, exclude=tuple(exclude) + removed, keep_leaks=kept)
     except ValueError as exc:
         st.error(str(exc))
         return
@@ -776,11 +800,11 @@ def main():
         source = None
 
     if st.session_state.get("app_version") != APP_VERSION:
-        for k in ("result", "cache", "history", "batch_df"):
+        for k in ("result", "cache", "history", "batch_df", "pending_cfg"):
             st.session_state.pop(k, None)
         st.session_state["app_version"] = APP_VERSION
     if st.session_state.get("source") != source:
-        for k in ("result", "cache", "history", "batch_df"):
+        for k in ("result", "cache", "history", "batch_df", "pending_cfg"):
             st.session_state.pop(k, None)
         st.session_state["source"] = source
 
@@ -853,8 +877,13 @@ def main():
         return
 
     cfg = config_form(df)
-    if cfg is not None and render_gate(data_gate(df, cfg.target)):
-        train_and_store(cfg, df)
+    if cfg is not None:
+        st.session_state["pending_cfg"] = cfg
+    pending = st.session_state.get("pending_cfg")
+    if pending is not None and render_gate(data_gate(df, pending.target)):
+        removed, _kept = render_leak_gate(df, pending.target, key="manual_leak")
+        if st.button("Onayla ve eğit", type="primary", key="manual_train"):
+            train_and_store(replace(pending, drop_cols=tuple(pending.drop_cols) + removed), df)
 
     res = st.session_state.get("result")
     if res is not None:
