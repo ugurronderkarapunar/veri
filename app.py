@@ -133,8 +133,8 @@ def config_form(df: pd.DataFrame):
             enc = a3.selectbox("Kategorik kodlama", list(ENC_LABELS), format_func=ENC_LABELS.get)
             outlier = a1.selectbox("Aşırı değerler", list(OUT_LABELS), format_func=OUT_LABELS.get)
             cyc = a2.checkbox("Tarihlerde döngüsel özellikler (sin/cos)", value=False)
-            fsel = a3.checkbox("Otomatik özellik seçimi (permütasyon)", value=False,
-                               help="Yalnızca eğitim verisiyle çalışır. Gürültü kolonlarını eler.")
+            fsel = a3.checkbox("Özellik seçimi kararlılık analizini aç", value=False,
+                               help="Eğitimi değiştirmez. Açıkken 'İleri analizler' bölümünde özellik seçimi kararlılığı düğmesi çıkar.")
             cost_text = a1.text_input("Çok sınıflı maliyet matrisi", placeholder="0 1 5 | 1 0 2 | 4 1 0",
                                       help="Satır = gerçek sınıf, sütun = tahmin. Değerler boşlukla, satırlar '|' ile ayrılır. Sınıflar küçükten büyüğe sıralanır.")
             rules_text = st.text_area("Mantık kuralları (her satır bir kural)",
