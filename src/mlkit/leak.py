@@ -23,8 +23,10 @@ def single_column_auc(x: pd.Series, y: pd.Series) -> float:
 
 def leak_candidates(df: pd.DataFrame, target: str, exclude: set[str] | None = None,
                     threshold: float = LEAK_AUC) -> list[tuple[str, float]]:
-    """(kolon, AUC) listesi, en güçlüden zayıfa. Yalnızca ikili hedefte ve sayısal kolonlarda."""
+    """(kolon, güç) listesi, en güçlüden zayıfa. İkili hedefte AUC, sayısal hedefte |korelasyon| kullanılır."""
     y = df[target].dropna()
+    if y.nunique() > 2 and pd.api.types.is_numeric_dtype(y):
+        return numeric_leak_candidates(df, target, exclude)
     if y.nunique() != 2:
         return []
     skip = (exclude or set()) | {target}
@@ -35,4 +37,22 @@ def leak_candidates(df: pd.DataFrame, target: str, exclude: set[str] | None = No
         a = single_column_auc(df[col], df[target])
         if a >= threshold:
             out.append((col, a))
+    return sorted(out, key=lambda t: -t[1])
+
+
+def numeric_leak_candidates(df: pd.DataFrame, target: str, exclude: set[str] | None = None,
+                            threshold: float = 0.99) -> list[tuple[str, float]]:
+    """Sayısal hedef (regresyon) için: hedefle |korelasyonu| ≥ eşik olan kolonlar."""
+    y = pd.to_numeric(df[target], errors="coerce")
+    skip = (exclude or set()) | {target}
+    out = []
+    for col in df.select_dtypes("number").columns:
+        if col in skip:
+            continue
+        pair = pd.DataFrame({"x": df[col], "y": y}).dropna()
+        if len(pair) < 30 or pair["x"].nunique() < 2 or pair["y"].nunique() < 2:
+            continue
+        r = abs(float(pair["x"].corr(pair["y"])))
+        if r >= threshold:
+            out.append((col, r))
     return sorted(out, key=lambda t: -t[1])

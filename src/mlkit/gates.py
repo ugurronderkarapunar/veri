@@ -87,3 +87,34 @@ def data_gate(df: pd.DataFrame, target: str) -> dict:
 
     overall = max((c["durum"] for c in out), key=lambda s: _RANK[s])
     return {"durum": overall, "kontroller": out, "görev": task}
+
+
+def forecast_gate(df: pd.DataFrame, time_col: str, value_col: str) -> dict:
+    """Zaman serisi için veri kapısı: zaman sütunu, dönem sayısı, boşluklar ve tekrarlar."""
+    out: list[dict] = []
+    t = pd.to_datetime(df[time_col], errors="coerce")
+    parsed = float(t.notna().mean())
+    if parsed < 0.9:
+        _check(out, "Zaman kolonu", "kapalı", f"'{time_col}' kolonunun %{(1 - parsed) * 100:.0f}'i tarih olarak okunamadı.")
+    else:
+        _check(out, "Zaman kolonu", "tamam", f"'{time_col}' tarih olarak okunuyor (%{parsed * 100:.0f}).")
+    periods = int(t.dropna().nunique())
+    if periods < 30:
+        _check(out, "Dönem sayısı", "kapalı", f"Yalnızca {periods} farklı dönem var. En az 30 gerekir.")
+    elif periods < 100:
+        _check(out, "Dönem sayısı", "dikkat", f"{periods} dönem. 100'ün altı, mevsimsellik zor öğrenilir.")
+    else:
+        _check(out, "Dönem sayısı", "tamam", f"{periods} dönem, yeterli.")
+    dup = float(t.dropna().duplicated().mean()) if periods else 0.0
+    if dup > 0:
+        _check(out, "Tekrarlanan zaman damgası", "dikkat",
+               f"Zaman damgalarının %{dup * 100:.0f}'i tekrar ediyor. Aynı dönemde birden çok kayıt var.")
+    else:
+        _check(out, "Tekrarlanan zaman damgası", "tamam", "Her dönemde tek kayıt var.")
+    missing = float(df[value_col].isna().mean())
+    if missing > MISSING_TARGET_CAUTION:
+        _check(out, "Değer boşlukları", "dikkat", f"'{value_col}' değerlerinin %{missing * 100:.0f}'i boş.")
+    else:
+        _check(out, "Değer boşlukları", "tamam", f"'{value_col}' değerlerinin %{missing * 100:.0f}'i boş.")
+    overall = max((c["durum"] for c in out), key=lambda s: _RANK[s])
+    return {"durum": overall, "kontroller": out, "görev": "zaman"}

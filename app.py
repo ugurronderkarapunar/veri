@@ -24,7 +24,8 @@ from mlkit.costs import choose_threshold, cost_curve
 from mlkit.coverage import coverage_summary
 from mlkit.evaluation import drift_table, local_effects, partial_dependence_table, subgroup_table
 from mlkit.forecast import ForecastConfig, run_forecast, walk_forward
-from mlkit.gates import data_gate
+from mlkit.gates import data_gate, forecast_gate
+from mlkit.guide import GLOSSARY, WIZARD_STEPS, wizard_step
 from mlkit.inputs import parse_matrix
 from mlkit.lags import add_lags
 from mlkit.leak import leak_candidates
@@ -42,7 +43,14 @@ from mlkit.regression import (
 )
 from mlkit.report import experiment_record, model_card, to_excel_bytes, to_markdown
 from mlkit.sample import make_sample_data
-from mlkit.suggest import RULE_EXPLANATIONS, baseline_verdict, decision_summary, prep_suggestions
+from mlkit.suggest import (
+    RULE_EXPLANATIONS,
+    baseline_verdict,
+    decision_summary,
+    next_steps,
+    prep_suggestions,
+    skill_verdict,
+)
 
 NO_TIME, NO_GROUP, AUTO = "(yok)", "(yok)", "(otomatik)"
 CACHE_SIZE = 3
@@ -215,7 +223,9 @@ def render_gate(gate: dict) -> bool:
     with st.expander("Veri kapısı kontrolleri", expanded=gate["durum"] != "tamam"):
         for c in gate["kontroller"]:
             st.markdown(f"{GATE_ICON[c['durum']]} **{c['kontrol']}:** {c['açıklama']}")
-    return gate["durum"] != "kapalı"
+    ok = gate["durum"] != "kapalı"
+    st.session_state["gate_ok"] = ok
+    return ok
 
 
 def render_leak_gate(df: pd.DataFrame, target: str, key: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -239,6 +249,17 @@ def render_leak_gate(df: pd.DataFrame, target: str, key: str) -> tuple[tuple[str
     return tuple(removed), tuple(kept)
 
 
+def render_skill(verdict: dict):
+    show = {"iyi": st.success, "benzer": st.warning, "kotu": st.error}[verdict["level"]]
+    show(f"**{verdict['title']}.** {verdict['body']}")
+
+
+def render_next_steps(level: str):
+    with st.expander("Şimdi ne yapmalıyım?", expanded=True):
+        for s_ in next_steps(level):
+            st.markdown(f"- {s_}")
+
+
 def render_verdict(res):
     """İlk kapı: model basit kurallardan iyi mi? Teknik olmayan kullanıcı için en önemli karar cümlesi."""
     if res.problem_type != "binary" or res.baseline is None:
@@ -246,6 +267,7 @@ def render_verdict(res):
     v = baseline_verdict(res.baseline)
     show = {"iyi": st.success, "benzer": st.warning, "kotu": st.error}[v["level"]]
     show(f"**{v['title']}.** {v['body']}")
+    render_next_steps(v["level"])
     with st.expander("Bu karşılaştırma nasıl yapıldı? (3 basit yöntem)"):
         st.markdown("Her yöntem aynı test verisinde, aynı maliyet kuralıyla denendi:")
         for _, row in res.baseline.iterrows():
@@ -560,17 +582,27 @@ def render_regression(df: pd.DataFrame):
                              help="Örn. stok tükenmesi, geç teslimat. Yüksekse model biraz fazla tahmin eder.")
         oc = c2.number_input("Fazla tahmin maliyeti (tahmin > gerçek)", min_value=0.0, value=1.0, key="reg_oc")
         go_btn = st.form_submit_button("Regresyonu eğit", type="primary")
-    if not go_btn:
+    if go_btn:
+        st.session_state["pending_reg"] = dict(target=target, drop=tuple(drop), models=tuple(models),
+                                               test_size=test_size, cv_folds=cv_folds, uc=uc, oc=oc)
+    pend = st.session_state.get("pending_reg")
+    if pend is None or not render_gate(data_gate(df, pend["target"])):
+        return
+    removed, _kept = render_leak_gate(df, pend["target"], key="reg_leak")
+    if not st.button("Onayla ve eğit", type="primary", key="reg_train"):
         return
     try:
-        cfg = RegressionConfig(target=target, drop_cols=tuple(drop), models=tuple(models),
-                               test_size=test_size, cv_folds=cv_folds, under_cost=uc, over_cost=oc)
+        cfg = RegressionConfig(target=pend["target"], drop_cols=tuple(pend["drop"]) + removed,
+                               models=pend["models"], test_size=pend["test_size"], cv_folds=pend["cv_folds"],
+                               under_cost=pend["uc"], over_cost=pend["oc"])
         with st.status("Modeller eğitiliyor...", expanded=True) as status:
             res = run_regression(cfg, df, progress=status.write)
             status.update(label="Eğitim tamamlandı", state="complete")
     except ValueError as exc:
         st.error(f"Regresyon başlatılamadı: {exc}")
         return
+    render_skill(skill_verdict(res.improvement, "basit referans (medyan tahmini)"))
+    render_next_steps("iyi" if res.improvement >= 0.10 else "benzer" if res.improvement >= 0 else "kotu")
     m = res.test_metrics
     c = st.columns(5)
     c[0].metric("En iyi model", res.best_model)
@@ -635,6 +667,8 @@ def render_forecast(df: pd.DataFrame):
         go_btn = st.form_submit_button("Zaman serisini eğit", type="primary")
     if not go_btn:
         return
+    if not render_gate(forecast_gate(df, tcol, vcol)):
+        return
     try:
         cfg = ForecastConfig(
             time_col=tcol, value_col=vcol, horizon=int(horizon),
@@ -648,6 +682,8 @@ def render_forecast(df: pd.DataFrame):
     except ValueError as exc:
         st.error(f"Zaman serisi başlatılamadı: {exc}")
         return
+    render_skill(skill_verdict(res.improvement_vs_naive, "son değeri tekrarlama"))
+    render_next_steps("iyi" if res.improvement_vs_naive >= 0.10 else "benzer" if res.improvement_vs_naive >= 0 else "kotu")
     m = res.metrics
     c = st.columns(5)
     c[0].metric("En iyi model", res.best_model)
@@ -686,15 +722,15 @@ def render_auto(df: pd.DataFrame, task: str):
         budget = c2.selectbox("Çalışma süresi", ["hızlı", "standart", "kapsamlı"], index=1,
                               help="Hızlı: birkaç model, kısa arama. Kapsamlı: tüm modeller, daha uzun süre.")
         fn_cost = fp_cost = capacity = None
-        if task == "Sınıflandırma":
-            goal = st.radio("Karar kuralı (isteğe bağlı)", ["Girmeyeceğim (eşit maliyet)", "Hata maliyetleriyle",
-                                                         "Kapasiteyle"], horizontal=True)
-            if goal == "Hata maliyetleriyle":
-                g1, g2 = st.columns(2)
-                fn_cost = g1.number_input("Kaçırma maliyeti (FN)", min_value=0.0, value=1.0)
-                fp_cost = g2.number_input("Yanlış alarm maliyeti (FP)", min_value=0.0, value=1.0)
-            elif goal == "Kapasiteyle":
-                capacity = st.slider("İncelenebilecek satır oranı (%)", 1, 50, 10) / 100
+        goal = st.radio("Karar kuralı (isteğe bağlı)", ["Girmeyeceğim (eşit maliyet)", "Hata maliyetleriyle",
+                                                     "Kapasiteyle (sınıflandırma)"], horizontal=True,
+                        help="Hata maliyetleri: sınıflandırmada FN/FP, sayısal tahminde eksik/fazla tahmin maliyeti.")
+        if goal == "Hata maliyetleriyle":
+            g1, g2 = st.columns(2)
+            fn_cost = g1.number_input("Kaçırma / eksik tahmin maliyeti", min_value=0.0, value=1.0)
+            fp_cost = g2.number_input("Yanlış alarm / fazla tahmin maliyeti", min_value=0.0, value=1.0)
+        elif goal == "Kapasiteyle (sınıflandırma)":
+            capacity = st.slider("İncelenebilecek satır oranı (%)", 1, 50, 10) / 100
         exclude = st.multiselect("Modele girmesin (isteğe bağlı)", [c for c in df.columns if c != target])
         submitted = st.form_submit_button("Otomatik eğit", type="primary")
     if not submitted:
@@ -719,6 +755,8 @@ def render_auto(df: pd.DataFrame, task: str):
         with st.status("Regresyon modeli eğitiliyor...", expanded=True) as status:
             rres = run_regression(plan.config, df, progress=status.write)
             status.update(label="Eğitim tamamlandı", state="complete")
+        render_skill(skill_verdict(rres.improvement, "basit referans (medyan tahmini)"))
+        render_next_steps("iyi" if rres.improvement >= 0.10 else "benzer" if rres.improvement >= 0 else "kotu")
         st.subheader("Sonuç (test)")
         st.dataframe(pd.Series(rres.test_metrics, name="değer").to_frame(), use_container_width=True)
         st.dataframe(rres.cv_table, hide_index=True)
@@ -773,6 +811,9 @@ def main():
                    "Yüzde ağırlıklı ortalamadır. Bu bir ölçüm değil, bir değerlendirmedir.")
         st.dataframe(cov_table, hide_index=True)
     st.caption("Kod yazmadan: veri → hedef ve maliyet → model → eşik → güvenilirlik → tahmin.")
+    with st.expander("Terimler sözlüğü (kısa açıklamalar)"):
+        for term, desc in GLOSSARY.items():
+            st.markdown(f"**{term}:** {desc}")
 
     with st.sidebar:
         st.header("1. Veri")
@@ -800,13 +841,17 @@ def main():
         source = None
 
     if st.session_state.get("app_version") != APP_VERSION:
-        for k in ("result", "cache", "history", "batch_df", "pending_cfg"):
+        for k in ("result", "cache", "history", "batch_df", "pending_cfg", "pending_reg"):
             st.session_state.pop(k, None)
         st.session_state["app_version"] = APP_VERSION
     if st.session_state.get("source") != source:
-        for k in ("result", "cache", "history", "batch_df", "pending_cfg"):
+        for k in ("result", "cache", "history", "batch_df", "pending_cfg", "pending_reg"):
             st.session_state.pop(k, None)
         st.session_state["source"] = source
+
+    step = wizard_step(source is not None, st.session_state.get("result") is not None,
+                       st.session_state.get("gate_ok", False))
+    st.progress((step + 1) / len(WIZARD_STEPS), text=f"Adım {step + 1}/{len(WIZARD_STEPS)}: {WIZARD_STEPS[step]}")
 
     if source is None:
         st.info("Soldan bir dosya yükleyin ya da örnek veriyi açın.")

@@ -94,3 +94,40 @@ RULE_EXPLANATIONS = {
     "Herkese uyarı ver": "Herkese uyarı verirsiniz. Olayların hepsini yakalarsınız ama olmayanlara da uyarı gider.",
     "Bizim model": "Model, eşik üzerindeki satırlara uyarı verir.",
 }
+
+
+def skill_verdict(improvement: float, reference: str) -> dict:
+    """Regresyon ve zaman serisi için: model, basit referanstan ne kadar iyi? improvement = 1 - model_hata / referans_hata."""
+    if improvement != improvement:  # NaN
+        return {"level": "benzer", "title": "Karşılaştırma yapılamadı",
+                "body": f"'{reference}' referansının hatası sıfır ya da hesaplanamadı."}
+    if improvement >= BEATS_SIMPLE:
+        return {"level": "iyi", "title": f"Model, '{reference}' referansından belirgin biçimde daha iyi",
+                "body": f"Hata, referansa göre %{improvement * 100:.0f} daha düşük."}
+    if improvement >= 0:
+        return {"level": "benzer", "title": f"Model '{reference}' referansına yakın; kazanç küçük",
+                "body": f"Hata farkı %{improvement * 100:.0f}. Bu fark şansdan kaynaklanmış olabilir."}
+    return {"level": "kotu", "title": f"Bu veriyle model '{reference}' referansından kötü; tahmin güvenilmez",
+            "body": f"Hata, referanstan %{-improvement * 100:.0f} daha büyük. Basit referans bu veri için yeterli olabilir."}
+
+
+def next_steps(level: str, gate_status: str = "tamam", leak_removed: bool = False) -> list[str]:
+    """Sonuç seviyesine göre kullanıcıya ne yapacağını söyleyen kısa öneriler."""
+    steps: list[str] = []
+    if leak_removed:
+        steps.append("Sızıntı şüphesi olan kolonlar çıkarıldı; sonuçlar bu kolonlar olmadan hesaplandı.")
+    if gate_status == "kapalı":
+        return steps + ["Veri kapısındaki kapalı kontrolleri düzeltip yeniden deneyin."]
+    if level == "iyi":
+        steps += ["Modeli indirip 'Kayıtlı modelle tahmin' bölümünde yeni verilerde kullanabilirsiniz.",
+                  "Kapasite ya da maliyet değerlerini iş ekibinizle birlikte bir kez daha gözden geçirin."]
+    elif level == "benzer":
+        steps += ["Daha fazla veri toplayın ya da geçmiş davranışa ait kolon ekleyin.",
+                  "Sonucu tek başına karar için kullanmayın; yardımcı bilgi olarak okuyun."]
+    else:
+        steps += ["Bu veriyle karar desteği önerilmez.",
+                  "Hedefin doğru tanımlandığını ve tahmin anında bilinebildiğini kontrol edin.",
+                  "Basit kuralı (ör. geçen dönemin değeri) iş kuralı olarak kullanmayı değerlendirin."]
+    if gate_status == "dikkat":
+        steps.append("Veri kapısındaki dikkat notlarını sonuçları yorumlarken hatırlayın.")
+    return steps
