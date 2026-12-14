@@ -22,7 +22,7 @@ from sklearn.preprocessing import StandardScaler
 
 from .costs import asymmetric_cost, decision_offset
 from .models import grid_size
-from .parsing import parse_dates
+from .parsing import parse_dates, to_number_series
 from .regression import _GRIDS, REG_MODELS, _estimator
 
 
@@ -82,7 +82,7 @@ def make_features(cfg: ForecastConfig, df: pd.DataFrame):
     d = df[[cfg.time_col, cfg.value_col]].copy()
     d["__t"] = parse_dates(d[cfg.time_col])
     d = d.sort_values("__t", kind="stable").reset_index(drop=True)
-    y = pd.to_numeric(d[cfg.value_col], errors="coerce")
+    y = to_number_series(d[cfg.value_col])
     X = pd.DataFrame(index=d.index)
     for k in cfg.lags:
         X[f"gecikme{k}"] = y.shift(k)

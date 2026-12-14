@@ -700,8 +700,9 @@ def render_forecast(df: pd.DataFrame):
     fig.add_scatter(x=p["zaman"], y=p["gerçek"], mode="lines", name="Gerçek")
     fig.add_scatter(x=p["zaman"], y=p["tahmin"], mode="lines", name="Model")
     fig.add_scatter(x=p["zaman"], y=p["naif tahmin"], mode="lines", name="Naif", line=dict(dash="dot"))
-    fig.update_layout(height=380, margin=dict(l=10, r=10, t=10, b=10))
-    st.plotly_chart(fig)
+    fig.update_layout(height=380, margin=dict(l=10, r=10, t=30, b=10), template="plotly_white",
+                      legend=dict(orientation="h", y=1.08, x=0), hovermode="x unified")
+    st.plotly_chart(fig, use_container_width=True)
     st.subheader("Model karşılaştırması (CV MAE)")
     st.dataframe(res.cv_table, hide_index=True)
     with st.expander("Zamanla kayan sınama (kararlılık)"):
@@ -796,16 +797,62 @@ def render_saved_model():
                            file_name="tahminler.csv", mime="text/csv", key="saved_dl")
 
 
+APP_CSS = """
+<style>
+:root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --brand:#2563eb; --brand2:#7c3aed; }
+.block-container { padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1180px; }
+h1, h2, h3 { letter-spacing: -0.015em; color: var(--ink); }
+h2, h3 { margin-top: 1.4rem; }
+.hero { background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 45%, #ecfeff 100%);
+        border: 1px solid #e0e7ff; border-radius: 24px; padding: 1.8rem 2rem; margin-bottom: 1.2rem; }
+.hero .kicker { font-size: .8rem; letter-spacing: .12em; text-transform: uppercase; color: var(--brand); font-weight: 600; }
+.hero .title { font-size: 2.3rem; font-weight: 750; color: var(--ink); line-height: 1.15; margin: .25rem 0 .4rem 0; }
+.hero .lead { color: var(--muted); font-size: 1.02rem; max-width: 640px; }
+.hero .chips { margin-top: .9rem; display: flex; gap: .5rem; flex-wrap: wrap; }
+.hero .chip { background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: .25rem .75rem;
+              font-size: .82rem; color: var(--ink); }
+.pct-card { background: #fff; border: 1px solid var(--line); border-radius: 20px; padding: 1.2rem 1.4rem;
+            box-shadow: 0 1px 2px rgba(15,23,42,.04); text-align: center; }
+.pct-card .num { font-size: 2.8rem; font-weight: 750; background: linear-gradient(90deg,var(--brand),var(--brand2));
+                 -webkit-background-clip: text; background-clip: text; color: transparent; }
+.pct-card .cap { color: var(--muted); font-size: .9rem; }
+div[data-testid="stMetric"] { background: #fff; border: 1px solid var(--line); border-radius: 18px;
+                              padding: 1rem 1.1rem; box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+div[data-testid="stMetricLabel"] p { color: var(--muted); font-size: .85rem; }
+div[data-testid="stMetricValue"] { color: var(--ink); }
+div[data-testid="stExpander"] { border: 1px solid var(--line) !important; border-radius: 16px !important; background: #fff; }
+div[data-testid="stAlert"] { border-radius: 14px; }
+div[data-testid="stForm"] { border: 1px solid var(--line); border-radius: 18px; padding: 1rem 1.2rem; background: #fcfdff; }
+.stButton > button, .stFormSubmitButton > button, .stDownloadButton > button {
+  border-radius: 999px; padding: .45rem 1.3rem; font-weight: 600; border: 1px solid var(--line); }
+.stFormSubmitButton > button[kind="primary"], .stButton > button[kind="primary"] {
+  background: linear-gradient(90deg, var(--brand), var(--brand2)); border: none; color: #fff; }
+section[data-testid="stSidebar"] { background: linear-gradient(180deg, #f8fafc 0%, #f1f5ff 100%); border-right: 1px solid var(--line); }
+section[data-testid="stSidebar"] h2 { font-size: 1.05rem; }
+div[data-testid="stDataFrame"] { border-radius: 14px; overflow: hidden; border: 1px solid var(--line); }
+hr { border-color: var(--line); }
+</style>
+"""
+
+
 def main():
     st.set_page_config(page_title="mlkit", layout="wide")
-    st.title("mlkit")
+    st.markdown(APP_CSS, unsafe_allow_html=True)
     pct, cov_table = coverage_summary()
     st.markdown(
-        f"<div style='text-align:center;margin:0.5rem 0 1rem 0;'>"
-        f"<div style='font-size:0.95rem;color:#6b7280;'>Veri bilimi hamallığının tahmini payı</div>"
-        f"<div style='font-size:3rem;font-weight:700;color:#2563eb;'>%{pct:.0f}</div>"
-        f"<div style='font-size:0.85rem;color:#6b7280;'>bu araç tarafından otomatikleştirilmiş (değerlendirme tahmini)</div>"
-        f"</div>", unsafe_allow_html=True)
+        "<div class='hero'>"
+        "<div class='kicker'>Kod yazmadan veri bilimi</div>"
+        "<div class='title'>mlkit</div>"
+        "<div class='lead'>Veriyi yükleyin, ne tahmin etmek istediğinizi seçin. Veri kontrolü, sızıntı taraması, "
+        "model seçimi ve doğrulama sistem tarafından yapılır; kararları siz verirsiniz.</div>"
+        "<div class='chips'><span class='chip'>1 · Veri</span><span class='chip'>2 · Hedef</span>"
+        "<span class='chip'>3 · Eğitim</span><span class='chip'>4 · Sonuç</span><span class='chip'>5 · Tahmin</span></div>"
+        "</div>", unsafe_allow_html=True)
+    st.markdown(
+        f"<div class='pct-card'><div class='cap'>Veri bilimi hamallığının tahmini payı</div>"
+        f"<div class='num'>%{pct:.0f}</div>"
+        f"<div class='cap'>bu araç tarafından otomatikleştirilmiş (değerlendirme tahmini)</div></div>",
+        unsafe_allow_html=True)
     with st.expander("Bu yüzde nasıl hesaplandı?"):
         st.caption("Her iş için tipik projedeki payı (ağırlık) ve aracın o işi ne kadar yaptığı (kapsama) tahmin edildi. "
                    "Yüzde ağırlıklı ortalamadır. Bu bir ölçüm değil, bir değerlendirmedir.")

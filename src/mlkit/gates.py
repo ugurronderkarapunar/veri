@@ -12,6 +12,7 @@ from __future__ import annotations
 import pandas as pd
 
 from .auto import detect_task, detect_time_col
+from .parsing import parse_dates, to_number_series
 
 MIN_ROWS_CLOSED = 50
 MIN_ROWS_CAUTION = 500
@@ -92,7 +93,7 @@ def data_gate(df: pd.DataFrame, target: str) -> dict:
 def forecast_gate(df: pd.DataFrame, time_col: str, value_col: str) -> dict:
     """Zaman serisi için veri kapısı: zaman sütunu, dönem sayısı, boşluklar ve tekrarlar."""
     out: list[dict] = []
-    t = pd.to_datetime(df[time_col], errors="coerce")
+    t = parse_dates(df[time_col])
     parsed = float(t.notna().mean())
     if parsed < 0.9:
         _check(out, "Zaman kolonu", "kapalı", f"'{time_col}' kolonunun %{(1 - parsed) * 100:.0f}'i tarih olarak okunamadı.")
@@ -111,6 +112,13 @@ def forecast_gate(df: pd.DataFrame, time_col: str, value_col: str) -> dict:
                f"Zaman damgalarının %{dup * 100:.0f}'i tekrar ediyor. Aynı dönemde birden çok kayıt var.")
     else:
         _check(out, "Tekrarlanan zaman damgası", "tamam", "Her dönemde tek kayıt var.")
+    values = to_number_series(df[value_col])
+    numeric_share = float(values.notna().mean())
+    if numeric_share < 0.9:
+        _check(out, "Değer kolonu", "kapalı",
+               f"'{value_col}' değerlerinin %{(1 - numeric_share) * 100:.0f}'i sayıya çevrilemedi.")
+    else:
+        _check(out, "Değer kolonu", "tamam", f"'{value_col}' değerleri sayıya çevrildi (%{numeric_share * 100:.0f}).")
     missing = float(df[value_col].isna().mean())
     if missing > MISSING_TARGET_CAUTION:
         _check(out, "Değer boşlukları", "dikkat", f"'{value_col}' değerlerinin %{missing * 100:.0f}'i boş.")

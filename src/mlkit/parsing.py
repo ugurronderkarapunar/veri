@@ -62,3 +62,14 @@ def parse_dates(series: pd.Series) -> pd.Series:
     nn = series.dropna().astype(str)
     iso = len(nn) == 0 or nn.str.match(r"^\s*\d{4}").mean() >= 0.5
     return pd.to_datetime(series, errors="coerce", dayfirst=not iso)
+
+
+def to_number_series(series: pd.Series) -> pd.Series:
+    """Sayısal kolon: sayı tipiyse olduğu gibi; metinse ve çoğu değer virgül içeriyorsa Türkçe biçim
+    ('1.234,5'); aksi halde standart sayı çevirimi. Nokta ondalık metinleri yanlışlıkla binliğe çevrilmez."""
+    if pd.api.types.is_numeric_dtype(series):
+        return series.astype(float)
+    non_null = series.dropna().astype(str)
+    if len(non_null) and non_null.str.contains(",").mean() >= 0.5:
+        return series.map(parse_number).astype(float)
+    return pd.to_numeric(series, errors="coerce")
