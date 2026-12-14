@@ -69,3 +69,18 @@ def test_interactive_report_is_self_contained_and_escapes_data():
     data_part = page.split("id='data'", 1)[1]
     assert "</script><img>" not in data_part  # veri HTML'i kıramaz
     assert page.count("<script") >= 3
+
+
+def test_dashboard_html_works_without_date_and_escapes_text():
+    import pandas as pd
+
+    from mlkit.export import to_dashboard_html
+
+    bd = pd.DataFrame({"sube": ["A</script>", "B"], "değer": [10.0, 5.0], "pay %": [66.7, 33.3]})
+    html_text = to_dashboard_html("t <b>", measure="tutar", agg="toplam", kpis={"Toplam": "15"},
+                                  insights=["x <i>"], breakdown=bd, dim="sube", embed_plotly=False)
+    assert "cdn.plot.ly" in html_text
+    assert "</script>" not in html_text.split("id='data'")[1].split("</script>")[0]
+    assert "&lt;b&gt;" in html_text
+    assert "Trend için tarih kolonu yok" in html_text  # tarih yok -> trend bilgi metni
+    assert "A<\\/script>" in html_text  # kategori adı veri içinde güvenle kaçışlanmış

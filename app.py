@@ -8,6 +8,8 @@ import hashlib
 import sys
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 import pandas as pd
@@ -27,13 +29,12 @@ from mlkit.dashboard import (
     filter_dates,
     kpi,
     kpi_formulas,
-    monthly_table,
     pareto,
     pivot,
     trend,
     yoy_table,
 )
-from mlkit.export import to_excel_bytes, to_interactive_html
+from mlkit.export import to_dashboard_html, to_excel_bytes
 from mlkit.guide import GLOSSARY
 from mlkit.insights import auto_insights
 from mlkit.loading import TableLoadError, is_excel, list_sheets, read_table
@@ -434,16 +435,30 @@ def section_export(clean: pd.DataFrame, state: dict | None, log: list[str], rule
     c1, c2, c3 = st.columns(3)
     c1.download_button("Excel indir (.xlsx)", to_excel_bytes(tables), file_name="analiz.xlsx", key="dl_xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    if dcol:
-        embed = st.checkbox("Plotly'yi rapora göm (çevrimdışı, ~5 MB)", value=True, key="embed_plotly",
-                            help="Kapalıysa rapor küçük olur ama açılırken internet gerekir.")
-        monthly = monthly_table(data, dcol, measure, dim)
-        report = to_interactive_html(f"{measure} raporu", monthly, measure, dim, insights, embed_plotly=embed)
-        c2.download_button("Etkileşimli HTML rapor", report.encode("utf-8"), file_name="rapor.html",
-                           key="dl_html", mime="text/html",
-                           help="Kategori seçimi, Toplam/Ortalama geçişi, yıllık karşılaştırma ve tıklayarak filtre.")
-    else:
-        c2.caption("Etkileşimli rapor için tarih kolonu gerekir.")
+    embed = st.checkbox("Plotly'yi rapora göm (çevrimdışı, ~5 MB)", value=True, key="embed_plotly",
+                        help="Kapalıysa rapor küçük olur ama açılırken internet gerekir.")
+    numeric_vals = pd.to_numeric(data[measure], errors="coerce").dropna()
+    hist = None
+    if len(numeric_vals):
+        counts, edges = np.histogram(numeric_vals, bins=min(30, max(5, len(numeric_vals) // 20)))
+        hist = pd.DataFrame({"aralık": [f"{fmt(a)}–{fmt(b)}" for a, b in zip(edges[:-1], edges[1:], strict=False)],
+                             "adet": counts})
+    report = to_dashboard_html(
+        f"{measure} dashboard", measure=measure, agg=state["agg"], insights=insights,
+        kpis={"Toplam": fmt(kpi(data, measure, "toplam")), "Ortalama": fmt(kpi(data, measure, "ortalama")),
+              "Dolu kayıt": fmt_int(kpi(data, measure, "adet")), "Medyan": fmt(kpi(data, measure, "medyan")),
+              **{k_: fmt(v) for k_, (v, _) in state["kpi_results"].items() if v is not None}},
+        trend=trend(data, dcol, measure, agg=state["agg"], period=state["period"]) if dcol else None,
+        yoy=yoy_table(data, dcol, measure, agg=state["agg"]) if dcol else None,
+        breakdown=breakdown_grouped(data, dim, measure, agg=state["agg"], top=10) if dim else None,
+        dim=dim,
+        pareto=pareto(data, dim, measure, agg=state["agg"])[0] if dim else None,
+        histogram=hist,
+        pivot=pivot(data, dim, None, measure, agg=state["agg"]) if dim else None,
+        embed_plotly=embed)
+    c2.download_button("Dashboard (HTML)", report.encode("utf-8"), file_name="dashboard.html",
+                       key="dl_html", mime="text/html",
+                       help="Grafikli, tek dosya. Ham veri içermez, yalnızca özet tablolar.")
     c3.download_button("Standart kuralları indir", rules.to_json().encode("utf-8"), file_name="kurallar.json",
                        key="dl_rules", mime="application/json")
 

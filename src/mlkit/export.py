@@ -170,3 +170,128 @@ document.getElementById('ins').innerHTML=D.insights.map(i=>`<li>${esc(i)}</li>`)
 render();
 })();
 """
+
+
+def _records(df: pd.DataFrame | None) -> list[dict] | None:
+    """Tabloyu JSON'a uygun kayıtlara çevirir (tarihler metin olur). None ise None döner."""
+    if df is None or df.empty:
+        return None
+    out = df.copy()
+    for col in out.columns:
+        if pd.api.types.is_datetime64_any_dtype(out[col]):
+            out[col] = out[col].dt.strftime("%Y-%m-%d")
+    return out.astype(object).where(out.notna(), None).to_dict(orient="records")
+
+
+def to_dashboard_html(title: str, *, measure: str, agg: str, kpis: dict[str, str], insights: list[str],
+                      trend: pd.DataFrame | None = None, yoy: pd.DataFrame | None = None,
+                      breakdown: pd.DataFrame | None = None, dim: str | None = None,
+                      pareto: pd.DataFrame | None = None, histogram: pd.DataFrame | None = None,
+                      pivot: pd.DataFrame | None = None, embed_plotly: bool = True) -> str:
+    """Tek dosyalık, grafikli dashboard. Ham veri gömülmez; yalnızca hazır özet tablolar gömülür.
+
+    trend: 'dönem','değer' · yoy: 'ay','geçen yıl','bu yıl' · breakdown/pareto: dim kolonu + 'değer'
+    (pareto ayrıca 'kümülatif %') · histogram: 'aralık','adet' · pivot: serbest tablo (HTML tablo olarak)."""
+    import json
+
+    from plotly.offline import get_plotlyjs
+
+    payload = {"measure": measure, "agg": agg, "dim": dim or "", "kpis": list(kpis.items()),
+               "insights": insights, "trend": _records(trend), "yoy": _records(yoy),
+               "breakdown": _records(breakdown), "pareto": _records(pareto), "histogram": _records(histogram)}
+    data_json = json.dumps(payload, ensure_ascii=False, default=str).replace("</", "<\\/")
+    pivot_html = pivot.to_html(index=False, escape=True, classes="pv") if pivot is not None and not pivot.empty else ""
+    e = html.escape
+    plotly_tag = f"<script>{get_plotlyjs()}</script>" if embed_plotly else f"<script src='{PLOTLY_CDN}'></script>"
+    return (
+        "<!DOCTYPE html><html lang='tr'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>{e(title)}</title><style>{_DASH_CSS}</style></head><body>"
+        "<header><div class='kicker'>Dashboard</div>"
+        f"<h1>{e(title)}</h1></header><main>"
+        "<section class='kpis' id='kpis'></section>"
+        "<section class='grid2'><div class='card'><div id='trend'></div></div>"
+        "<div class='card'><h2>İçgörüler</h2><ul id='ins'></ul></div></section>"
+        "<section class='grid2' id='rowYoy'><div class='card'><div id='yoy'></div></div>"
+        "<div class='card'><div id='hist'></div></div></section>"
+        "<section class='grid2' id='rowDim'><div class='card'><div id='bars'></div></div>"
+        "<div class='card'><div id='pareto'></div></div></section>"
+        f"<section class='card' id='pvWrap'><h2>Pivot tablo</h2><div class='tbl'>{pivot_html}</div></section>"
+        "</main>"
+        f"{plotly_tag}"
+        f"<script id='data' type='application/json'>{data_json}</script>"
+        f"<script>{_DASH_JS}</script></body></html>"
+    )
+
+
+_DASH_CSS = """
+:root{--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;--brand2:#7c3aed}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);
+background:linear-gradient(180deg,#f8fafc,#eef2ff 60%,#f8fafc);min-height:100vh}
+header{padding:2rem 2.5rem 0}.kicker{font-size:.75rem;letter-spacing:.12em;text-transform:uppercase;color:var(--brand);font-weight:700}
+h1{margin:.2rem 0 0;font-size:2rem;letter-spacing:-.02em}
+main{padding:1rem 2.5rem 3rem;max-width:1200px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:1rem;margin:.5rem 0 1rem}
+.kpi,.card{background:#fff;border:1px solid var(--line);border-radius:20px;padding:1.1rem 1.25rem;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.kpi small{color:var(--muted);font-size:.8rem}.kpi b{display:block;font-size:1.5rem;margin-top:.25rem}
+.grid2{display:grid;grid-template-columns:3fr 2fr;gap:1rem;margin-bottom:1rem}
+.grid2 .card{min-width:0}
+@media(max-width:820px){.grid2{grid-template-columns:1fr}}
+@media(max-width:600px){header,main{padding-left:1rem;padding-right:1rem}h1{font-size:1.5rem}}
+h2{font-size:1.05rem;margin:0 0 .6rem}ul{margin:.2rem 0 0 1.1rem;padding:0;line-height:1.6}
+.tbl{overflow:auto}table.pv{border-collapse:collapse;font-size:.9rem}table.pv td,table.pv th{border-bottom:1px solid var(--line);padding:.4rem .7rem;white-space:nowrap}
+table.pv th{text-align:left;color:var(--muted);font-weight:600}
+@media(prefers-color-scheme:dark){:root{--ink:#e2e8f0;--muted:#94a3b8;--line:#334155}
+body{background:#0b1120}.kpi,.card{background:#111827}}
+"""
+
+_DASH_JS = """
+(function(){
+const D=JSON.parse(document.getElementById('data').textContent);
+const esc=t=>String(t).replace(/[<&>]/g,ch=>({'<':'&lt;','&':'&amp;','>':'&gt;'}[ch]));
+const fmt=v=>Number(v).toLocaleString('tr-TR',{maximumFractionDigits:2});
+const LAY={paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',template:'plotly_white',margin:{l:60,r:30,t:50,b:40}};
+const C=['#2563eb','#7c3aed','#0891b2','#db2777','#d97706','#059669','#64748b'];
+const cfg={responsive:true,displayModeBar:false};
+const off=id=>{const el=document.getElementById(id); const c=el&&el.closest('.card'); if(c) c.style.display='none';};
+document.getElementById('kpis').innerHTML=D.kpis.map(([l,v])=>`<div class='kpi'><small>${esc(l)}</small><b>${esc(v)}</b></div>`).join('');
+document.getElementById('ins').innerHTML=D.insights.map(i=>`<li>${esc(i)}</li>`).join('')||'<li>İçgörü yok.</li>';
+
+if(D.trend){
+  Plotly.newPlot('trend',[{x:D.trend.map(r=>r.dönem),y:D.trend.map(r=>r.değer),type:'scatter',mode:'lines+markers',
+    name:'Değer',line:{color:C[0],width:3,shape:'spline'},marker:{size:7},fill:'tozeroy',fillcolor:'rgba(37,99,235,.08)'}],
+    Object.assign({},LAY,{title:{text:D.measure+' · '+D.agg+' (dönem)',font:{size:15}},height:340}),cfg);
+} else { off('trend'); }
+
+if(D.yoy&&D.yoy.some(r=>r['geçen yıl']!==null)){
+  Plotly.newPlot('yoy',[{x:D.yoy.map(r=>r.ay),y:D.yoy.map(r=>r['geçen yıl']),type:'bar',name:'Geçen yıl',marker:{color:'#cbd5e1'}},
+    {x:D.yoy.map(r=>r.ay),y:D.yoy.map(r=>r['bu yıl']),type:'bar',name:'Bu yıl',marker:{color:C[1]}}],
+    Object.assign({},LAY,{title:{text:'Yıllık karşılaştırma',font:{size:15}},barmode:'group',height:320,showlegend:true,legend:{orientation:'h',y:1.12}}),cfg);
+} else { off('yoy'); }
+
+if(D.histogram){
+  Plotly.newPlot('hist',[{x:D.histogram.map(r=>r.aralık),y:D.histogram.map(r=>r.adet),type:'bar',marker:{color:C[1]}}],
+    Object.assign({},LAY,{title:{text:D.measure+' dağılımı',font:{size:15}},height:320,xaxis:{tickangle:-30}}),cfg);
+} else { off('hist'); }
+
+if(D.breakdown){
+  const b=D.breakdown; const key=D.dim;
+  Plotly.newPlot('bars',[{x:b.map(r=>r.değer),y:b.map(r=>r[key]),type:'bar',orientation:'h',marker:{color:C[0]},
+    text:b.map(r=>'%'+Number(r['pay %']).toFixed(0)),textposition:'outside',hovertemplate:'%{y}: %{x:,.2f}<extra></extra>'}],
+    Object.assign({},LAY,{title:{text:key+' kırılımı',font:{size:15}},height:Math.max(280,30*b.length+80),
+      margin:{l:130,r:50,t:50,b:30},yaxis:{autorange:'reversed',automargin:true}}),cfg);
+} else { off('bars'); }
+
+if(D.pareto){
+  const p=D.pareto; const key=D.dim;
+  Plotly.newPlot('pareto',[{x:p.map(r=>r[key]),y:p.map(r=>r.değer),type:'bar',name:'Değer',marker:{color:C[0]}},
+    {x:p.map(r=>r[key]),y:p.map(r=>r['kümülatif %']),type:'scatter',mode:'lines+markers',name:'Kümülatif %',yaxis:'y2',
+     line:{color:C[3],width:3}}],
+    Object.assign({},LAY,{title:{text:'Pareto',font:{size:15}},height:340,showlegend:true,legend:{orientation:'h',y:1.12},
+      yaxis2:{overlaying:'y',side:'right',range:[0,105],title:'%'},xaxis:{tickangle:-30}}),cfg);
+} else { off('pareto'); }
+
+if(!document.querySelector('#pvWrap .tbl table')) off('pvWrap');
+['rowYoy','rowDim'].forEach(id=>{const r=document.getElementById(id); if(r&&!r.querySelector('.card:not([style*="none"])')) r.style.display='none';});
+})();
+"""
