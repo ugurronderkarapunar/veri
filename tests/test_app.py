@@ -24,8 +24,20 @@ def test_sample_toggle_shows_config_form():
 def test_training_flow_renders_results_without_exception():
     at = AppTest.from_file(str(APP), default_timeout=300).run()
     at.sidebar.checkbox[0].check().run()
+    mode = [r for r in at.sidebar.radio if r.label == "Çalışma modu"][0]
+    mode.set_value("Manuel (tam kontrol)").run()
     train = [b for b in at.button if "Modeli eğit" in b.label]
     assert train, "eğitim düğmesi yok"
     train[0].click().run()
+    assert not at.exception
+    assert any(h.value == "3. Sonuçlar" for h in at.header)
+
+
+def test_auto_flow_renders_results_without_exception():
+    at = AppTest.from_file(str(APP), default_timeout=300).run()
+    at.sidebar.checkbox[0].check().run()
+    auto = [b for b in at.button if "Otomatik eğit" in b.label]
+    assert auto, "otomatik eğitim düğmesi yok"
+    auto[0].click().run()
     assert not at.exception
     assert any(h.value == "3. Sonuçlar" for h in at.header)
