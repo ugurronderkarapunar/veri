@@ -28,6 +28,7 @@ from mlkit.loading import TableLoadError, is_excel, list_sheets, read_table
 from mlkit.models import AVAILABLE_MODELS
 from mlkit.persist import save_model
 from mlkit.predict import predict_table
+from mlkit.privacy import pii_findings
 from mlkit.regression import (
     REG_MODELS,
     RegressionConfig,
@@ -232,6 +233,11 @@ def render_results(res, notes: dict):
     st.dataframe(res.cv_table, hide_index=True)
     if res.problem_type == "binary":
         render_threshold(res)
+        if res.capacity is not None:
+            st.subheader("Kapasiteye göre performans (test)")
+            st.caption("En riskli X% satır incelenirse, gerçek pozitiflerin ne kadarı yakalanır? "
+                       "Kapasite sınırlıysa eşikten çok bu tablo karar verir.")
+            st.dataframe(res.capacity, hide_index=True)
         if getattr(res, "brier_raw", None) is not None:
             st.info(f"Kalibrasyon etkisi (Brier, düşük = iyi): kalibrasyon öncesi {res.brier_raw:.4f}, "
                     f"sonrası {res.brier:.4f}.")
@@ -685,6 +691,10 @@ def main():
                     st.error(str(exc))
     with st.expander(f"Veri önizleme ({df.shape[0]} satır × {df.shape[1]} kolon)"):
         st.dataframe(df.head(20))
+    pii = pii_findings(df)
+    if pii:
+        st.warning("Kişisel veri (KVKK) olabilecek kolonlar bulundu. Modele girmeden önce kaldırmanız önerilir: "
+                   + "; ".join(f"**{c}** ({why})" for c, why in pii))
     if task == "Regresyon":
         render_regression(df)
         return

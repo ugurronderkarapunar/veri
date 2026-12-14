@@ -197,3 +197,29 @@ def suspect_labels(y, p_pos, idx, top: int = 50, margin: float = 0.9) -> pd.Data
     order = sel[np.argsort(p_label[sel])][:top]
     return pd.DataFrame({"eğitim satırı": np.asarray(idx)[order], "etiket (0/1)": y[order],
                          "modelin etiket olasılığı": np.round(p_label[order], 3)})
+
+
+def capacity_table(y, proba, fractions=(0.01, 0.05, 0.10, 0.20)) -> pd.DataFrame:
+    """Kapasite bazlı performans: en riskli X% satır incelenirse kaç pozitif yakalanır?
+
+    precision = yakalanan / incelenen, recall = yakalanan / tüm pozitifler, lift = precision / taban oran.
+    """
+    y = np.asarray(y).astype(int)
+    p = np.asarray(proba, dtype=float)
+    n = len(y)
+    total_pos = int(y.sum())
+    order = np.argsort(-p, kind="stable")
+    rows = []
+    for f in fractions:
+        k = max(1, int(round(n * f)))
+        hits = int(y[order[:k]].sum())
+        precision = hits / k
+        rows.append({
+            "kapasite": f"%{f * 100:.0f}",
+            "incelenen_satir": k,
+            "yakalanan_pozitif": hits,
+            "precision": round(precision, 4),
+            "recall": round(hits / total_pos, 4) if total_pos else float("nan"),
+            "lift": round(precision / (total_pos / n), 2) if total_pos else float("nan"),
+        })
+    return pd.DataFrame(rows)

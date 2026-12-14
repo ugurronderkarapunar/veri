@@ -46,3 +46,13 @@ def test_warns_on_sklearn_version_mismatch(trained):
                  "sklearn_version": "0.0.1", "result": res}, buf)
     _, warnings = load_model(buf.getvalue())
     assert warnings and "0.0.1" in warnings[0]
+
+
+def test_capacity_table_values():
+    from mlkit.evaluation import capacity_table
+    y = [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    p = [0.9, 0.8, 0.7, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1]
+    row = capacity_table(y, p, fractions=(0.2,)).iloc[0]
+    assert row["incelenen_satir"] == 2 and row["yakalanan_pozitif"] == 2
+    assert row["precision"] == 1.0 and row["recall"] == 1.0
+    assert row["lift"] == 5.0

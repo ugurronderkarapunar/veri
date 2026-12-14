@@ -1,0 +1,24 @@
+name: ci
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Bağımlılıklar
+        run: |
+          pip install -r requirements.txt
+          pip install pytest httpx ruff fastapi
+      - name: Lint
+        run: ruff check src tests app.py
+      - name: Testler
+        run: python -m pytest -q

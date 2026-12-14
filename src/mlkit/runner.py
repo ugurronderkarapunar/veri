@@ -35,7 +35,7 @@ from sklearn.pipeline import Pipeline
 
 from .config import PipelineConfig
 from .costs import ThresholdChoice, choose_threshold
-from .evaluation import baseline_table, bootstrap_ci_table, calibration_table, permutation_table
+from .evaluation import baseline_table, bootstrap_ci_table, calibration_table, capacity_table, permutation_table
 from .health import Finding, check_health
 from .models import build_estimator, grid_size, param_grid
 from .parsing import parse_dates
@@ -78,6 +78,7 @@ class RunResult:
     test_proba: np.ndarray | None = None    # test olasılıkları (kalibrasyon sonrası)
     reference: pd.DataFrame | None = None   # eğitim girdileri (kayma ve tek kayıt karşılaştırması)
     brier_raw: float | None = None          # kalibrasyon öncesi Brier (yalnızca kalibrasyon seçiliyse)
+    capacity: pd.DataFrame | None = None    # kapasite bazlı precision / recall / lift (test)
     suspects: pd.DataFrame | None = None    # şüpheli etiketler (insan incelemesi için, otomatik değiştirilmez)
 
     def display_name(self, value) -> str:
@@ -302,5 +303,6 @@ def _reliability(model, X, y, threshold, binary, cfg) -> dict:
         "baseline": baseline_table(y, cfg.fn_cost, cfg.fp_cost, pred),
         "brier": float(brier_score_loss(y, proba)),
         "calibration": calibration_table(y, proba),
+        "capacity": capacity_table(y, proba),
         "importance": permutation_table(model, X, y, "roc_auc", seed=cfg.seed),
     }
