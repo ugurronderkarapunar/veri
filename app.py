@@ -32,6 +32,7 @@ from mlkit.dashboard import (
     pareto,
     pivot,
     trend,
+    with_count_measure,
     yoy_table,
 )
 from mlkit.export import to_dashboard_html, to_excel_bytes
@@ -232,6 +233,9 @@ def section_quality(clean: pd.DataFrame, stats: dict, rules: StandardRules):
 
 def section_dashboard(clean: pd.DataFrame, key: str) -> dict | None:
     st.header("3. Dashboard")
+    clean, counted = with_count_measure(clean)
+    if counted:
+        st.info("Veride sayısal bir kolon yok; her satır bir kayıt sayılarak 'kayit_sayisi' ölçüsü kullanılıyor.")
     numeric = list(clean.select_dtypes("number").columns)
     dates = [c for c in clean.columns if pd.api.types.is_datetime64_any_dtype(clean[c])]
     cats = [c for c in clean.columns if not pd.api.types.is_numeric_dtype(clean[c])

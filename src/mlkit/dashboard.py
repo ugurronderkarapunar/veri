@@ -205,3 +205,16 @@ def dashboard_config_from_json(text: str) -> dict:
         if key in d and d[key] is not None and not isinstance(d[key], typ):
             raise ValueError(f"'{key}' alanı {typ.__name__} türünde olmalı.")
     return d
+
+
+COUNT_MEASURE = "kayit_sayisi"
+
+
+def with_count_measure(df: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
+    """Sayısal kolon yoksa (ör. her satır bir izin kaydı) her satırı 1 sayan bir ölçü ekler.
+    Dönüş: (veri, eklendi_mi). Sayısal kolon varsa veri değişmeden döner."""
+    if df.select_dtypes("number").columns.size:
+        return df, False
+    out = df.copy()
+    out[COUNT_MEASURE] = 1
+    return out, True

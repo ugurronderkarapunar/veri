@@ -74,3 +74,16 @@ def test_monthly_table_per_category_totals():
     m = monthly_table(df, "t", "v", "k")
     row = m[(m["dönem"] == "2025-01") & (m["kategori"] == "A")].iloc[0]
     assert row["toplam"] == 15.0 and row["adet"] == 2
+
+
+def test_with_count_measure_added_only_when_no_numeric_column():
+    import pandas as pd
+
+    from mlkit.dashboard import COUNT_MEASURE, with_count_measure
+
+    text_only = pd.DataFrame({"birim": ["A", "A", "B"]})
+    out, added = with_count_measure(text_only)
+    assert added and out[COUNT_MEASURE].tolist() == [1, 1, 1]
+    with_num = pd.DataFrame({"tutar": [5.0, 6.0]})
+    out2, added2 = with_count_measure(with_num)
+    assert not added2 and COUNT_MEASURE not in out2.columns
