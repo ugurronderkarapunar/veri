@@ -30,6 +30,7 @@ from mlkit.evaluation import (drift_table, local_effects, partial_dependence_tab
                               subgroup_table)
 from mlkit.loading import TableLoadError, is_excel, list_sheets, read_table
 from mlkit.models import AVAILABLE_MODELS
+from mlkit.persist import save_model
 from mlkit.predict import predict_table
 from mlkit.report import experiment_record, model_card, to_excel_bytes, to_markdown
 from mlkit.sample import make_sample_data
@@ -244,6 +245,9 @@ def render_results(res, notes: dict):
             st.dataframe(pd.DataFrame(hist).drop(columns=["ayarlar"]), hide_index=True)
             st.download_button("Deney kaydını indir (JSON)", json.dumps(hist, ensure_ascii=False, indent=2),
                                file_name="deney_kaydi.json", mime="application/json")
+    st.download_button("Eğitilmiş modeli indir (.joblib)", save_model(res),
+                       file_name="mlkit_model.joblib", mime="application/octet-stream",
+                       help="Sonradan tahmin için kullanılabilir. Yalnızca kendi dosyalarınızı yükleyin.")
 
 
 def render_threshold(res):
