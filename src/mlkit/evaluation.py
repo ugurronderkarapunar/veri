@@ -110,7 +110,11 @@ def partial_dependence_table(pipe, X: pd.DataFrame, column: str, grid: int = 20)
     """Bir sayısal değişken değiştikçe ortalama olasılığın nasıl değiştiği."""
     if not pd.api.types.is_numeric_dtype(X[column]):
         raise ValueError("Kısmi bağımlılık yalnızca sayısal kolonlar için")
-    data = X.dropna(subset=[column]).head(1000)
+    data = X.dropna(subset=[column]).head(1000).copy()
+    # sklearn tam sayı kolonlarda kısmi bağımlılığı reddeder (yuvarlama hatası); tüm tam sayıları ondalığa çevir
+    int_cols = list(data.select_dtypes(include=["integer"]).columns)
+    if int_cols:
+        data[int_cols] = data[int_cols].astype(float)
     res = partial_dependence(pipe, data, [column], kind="average",
                              grid_resolution=grid, response_method="predict_proba")
     values = np.asarray(res["grid_values"][0])

@@ -3,6 +3,7 @@ Her adımın öğrendiği şey (kolon listesi, dolgu değeri) yalnızca fit() il
 """
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer, make_column_selector
@@ -17,6 +18,28 @@ from .safe_expr import FeatureError, eval_expression
 
 def _frame(X) -> pd.DataFrame:
     return X.copy() if isinstance(X, pd.DataFrame) else pd.DataFrame(X)
+
+
+class Winsorizer(BaseEstimator, TransformerMixin):
+    """Sayısal kolonları eğitim verisinin %1-%99 sınırına kırpar. Boş değerler (NaN) korunur;
+    sınırlar yalnızca eğitim verisinden öğrenilir (test verisi eğitimi etkilemez)."""
+
+    def __init__(self, lower: float = 0.01, upper: float = 0.99):
+        self.lower = lower
+        self.upper = upper
+
+    def fit(self, X, y=None):
+        A = np.asarray(X, dtype=float)
+        with np.errstate(all="ignore"):
+            self.lo_ = np.nanquantile(A, self.lower, axis=0) if A.size else np.array([])
+            self.hi_ = np.nanquantile(A, self.upper, axis=0) if A.size else np.array([])
+        return self
+
+    def transform(self, X):
+        A = np.asarray(X, dtype=float).copy()
+        lo = np.where(np.isnan(self.lo_), -np.inf, self.lo_)
+        hi = np.where(np.isnan(self.hi_), np.inf, self.hi_)
+        return np.clip(A, lo, hi)
 
 
 class ColumnDropper(BaseEstimator, TransformerMixin):
@@ -160,7 +183,10 @@ def _encoder(cfg: PipelineConfig) -> ColumnTransformer:
     else:
         imputer = SimpleImputer(strategy=cfg.numeric_imputer, keep_empty_features=True)
     # Önce ölçekle (NaN'ları korur), sonra doldur: KNN ölçekli uzayda komşu bulur.
-    numeric = Pipeline([("scale", scaler), ("impute", imputer)])
+    steps = [("scale", scaler), ("impute", imputer)]
+    if cfg.outlier == "winsorize":
+        steps = [("clip", Winsorizer())] + steps   # kırpma ölçeklemeden önce, sınırlar eğitimden
+    numeric = Pipeline(steps)
     categorical = Pipeline([
         ("impute", SimpleImputer(strategy="constant", fill_value="Bilinmiyor",
                                  keep_empty_features=True)),

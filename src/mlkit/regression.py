@@ -18,6 +18,7 @@ from .config import PipelineConfig
 from .costs import asymmetric_cost, decision_offset
 from .evaluation import permutation_table
 from .models import grid_size
+from .parsing import to_number_series
 from .transformers import build_preprocessor
 
 REG_MODELS = ("ridge", "random_forest", "hist_gb")
@@ -39,6 +40,7 @@ class RegressionConfig:
     search_iter: int = 10
     seed: int = 42
     log_target: bool = False      # çarpık hedefte log1p ile eğit, tahmini geri dönüştür
+    outlier: str = "none"         # "winsorize": özellik aykırı değerleri eğitim sınırlarına kırpılır
     under_cost: float = 1.0       # eksik tahminin (gerçek > tahmin) birim maliyeti
     over_cost: float = 1.0        # fazla tahminin (tahmin > gerçek) birim maliyeti
 
@@ -87,7 +89,7 @@ def _estimator(name: str, seed: int):
 def run_regression(cfg: RegressionConfig, df: pd.DataFrame, progress=None) -> RegressionResult:
     if cfg.target not in df.columns:
         raise ValueError(f"Hedef kolon yok: {cfg.target}")
-    y_all = pd.to_numeric(df[cfg.target], errors="coerce")
+    y_all = to_number_series(df[cfg.target])
     if y_all.notna().sum() < 30:
         raise ValueError("Regresyon için en az 30 sayısal hedef değeri gerekli")
     if y_all.nunique() < 5:
@@ -97,7 +99,7 @@ def run_regression(cfg: RegressionConfig, df: pd.DataFrame, progress=None) -> Re
     train, test = train_test_split(data, test_size=cfg.test_size, random_state=cfg.seed)
     train, test = train.reset_index(drop=True), test.reset_index(drop=True)
 
-    pc = PipelineConfig(target=cfg.target, drop_cols=tuple(cfg.drop_cols), seed=cfg.seed)
+    pc = PipelineConfig(target=cfg.target, drop_cols=tuple(cfg.drop_cols), seed=cfg.seed, outlier=cfg.outlier)
     X_tr = train.drop(columns=[cfg.target])
     y_tr = train[cfg.target].to_numpy(dtype=float)
     X_te = test.drop(columns=[cfg.target])
