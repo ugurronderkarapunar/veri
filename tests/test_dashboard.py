@@ -87,3 +87,17 @@ def test_with_count_measure_added_only_when_no_numeric_column():
     with_num = pd.DataFrame({"tutar": [5.0, 6.0]})
     out2, added2 = with_count_measure(with_num)
     assert not added2 and COUNT_MEASURE not in out2.columns
+
+
+def test_dashboard_config_roundtrip_with_multiple_dims():
+    import pytest
+
+    from mlkit.dashboard import dashboard_config_from_json, dashboard_config_to_json
+
+    cfg = {"measure": "tutar", "agg": "toplam", "date_col": "tarih", "period": "ay", "dims": ["sube", "urun"],
+           "filter_cols": [], "top_n": 10, "formulas": {"x": "a/b"}}
+    assert dashboard_config_from_json(dashboard_config_to_json(cfg))["dims"] == ["sube", "urun"]
+    with pytest.raises(ValueError):
+        dashboard_config_from_json('{"dims": "sube"}')
+    with pytest.raises(ValueError):
+        dashboard_config_from_json('{"bilinmeyen": 1}')

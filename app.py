@@ -231,6 +231,14 @@ def section_quality(clean: pd.DataFrame, stats: dict, rules: StandardRules):
             st.caption("Bu kolonları takma adla maskelemek için 1. sekmedeki 'KVKK maskesi' seçimini kullanın.")
 
 
+def _multi(label: str, options: list, key: str, default=()):
+    """Çoklu seçim. Oturumda değer varsa (kayıtlı ayar yüklendiyse) onu kullanır; seçenek dışı değerleri atar."""
+    if key in st.session_state:
+        st.session_state[key] = [v for v in st.session_state[key] if v in options]
+        return st.multiselect(label, options, key=key)
+    return st.multiselect(label, options, default=[v for v in default if v in options], key=key)
+
+
 def section_dashboard(clean: pd.DataFrame, key: str) -> dict | None:
     st.header("3. Dashboard")
     clean, counted = with_count_measure(clean)
@@ -240,9 +248,6 @@ def section_dashboard(clean: pd.DataFrame, key: str) -> dict | None:
     dates = [c for c in clean.columns if pd.api.types.is_datetime64_any_dtype(clean[c])]
     cats = [c for c in clean.columns if not pd.api.types.is_numeric_dtype(clean[c])
             and not pd.api.types.is_datetime64_any_dtype(clean[c]) and 2 <= clean[c].nunique(dropna=True) <= 50]
-    if not numeric:
-        st.info("Ölçülebilir (sayısal) bir kolon yok. Standartlaştırma sekmesinde metin sayı kolonlarını seçin.")
-        return None
 
     with st.expander("Kayıtlı dashboard ayarı (yükle / kaydet)"):
         up = st.file_uploader("Dashboard ayarı (.json)", type=["json"], key=f"dcfg_{key}")
@@ -251,29 +256,28 @@ def section_dashboard(clean: pd.DataFrame, key: str) -> dict | None:
                 cfg = dashboard_config_from_json(up.getvalue().decode("utf-8"))
                 for field, widget_key in (("measure", "dash_measure"), ("agg", "dash_agg"),
                                           ("date_col", "dash_date"), ("period", "dash_period"),
-                                          ("dim", "dash_dim"), ("top_n", "dash_topn")):
+                                          ("top_n", "dash_topn")):
                     if cfg.get(field) is not None:
                         st.session_state[widget_key] = cfg[field]
+                if cfg.get("dims") is not None:
+                    st.session_state["dash_dims"] = [c for c in cfg["dims"] if c in cats]
                 if cfg.get("filter_cols") is not None:
                     st.session_state["dash_filter_cols"] = [c for c in cfg["filter_cols"] if c in cats]
+                if cfg.get("formulas") is not None:
+                    st.session_state[f"kpif_{key}"] = "\n".join(f"{k_} = {v}" for k_, v in cfg["formulas"].items())
                 st.session_state["_cfg_applied"] = (up.name, up.size)
-                st.session_state["_cfg_formulas"] = cfg.get("formulas") or {}
                 st.success("Ayar yüklendi.")
             except (ValueError, UnicodeDecodeError) as exc:
                 st.error(f"Ayar dosyası okunamadı: {exc}")
 
-    c1, c2, c3, c4 = st.columns(4)
     measure_default = next((i for i, c in enumerate(numeric) if any(h in c.lower() for h in MEASURE_HINTS)), 0)
+    c1, c2, c3, c4 = st.columns(4)
     measure = _select("Ölçü (sayı)", numeric, "dash_measure", measure_default)
     agg = _select("Toplama", list(AGGS), "dash_agg", 0)
-    date_options = [NONE, *dates]
-    date_col = _select("Tarih kolonu", date_options, "dash_date", 1 if dates else 0)
+    date_col = _select("Tarih kolonu", [NONE, *dates], "dash_date", 1 if dates else 0)
     period = _select("Dönem", list(PERIODS), "dash_period", 2)
-    d1, d2 = st.columns(2)
-    dim = _select("Kırılım (kategori)", [NONE, *cats], "dash_dim", 0)
-    filter_default = [c for c in st.session_state.get("dash_filter_cols", []) if c in cats and c != dim]
-    filter_cols = d2.multiselect("Filtre kolonları", [c for c in cats if c != dim], default=filter_default,
-                                 key="dash_filter_cols")
+    dims = _multi("Kırılımlar (birden fazla seçebilirsiniz)", cats, "dash_dims", default=cats[:1])
+    filter_cols = _multi("Filtre kolonları", [c for c in cats if c not in dims], "dash_filter_cols")
 
     data = clean
     dcol = None if date_col == NONE else date_col
@@ -292,7 +296,6 @@ def section_dashboard(clean: pd.DataFrame, key: str) -> dict | None:
             if chosen:
                 filters[col] = chosen
     data = apply_filters(data, filters)
-    dim_col = None if dim == NONE else dim
 
     t = trend(data, dcol, measure, agg=agg, period=period) if dcol else None
     change = change_last(t) if t is not None else None
@@ -305,10 +308,8 @@ def section_dashboard(clean: pd.DataFrame, key: str) -> dict | None:
 
     with st.expander("Kendi KPI'larınız (formül)"):
         st.caption("Her sayısal kolonun toplamı bir değişkendir. Örn. 'sepet = tutar_tl / adet' ağırlıklı ortalama verir.")
-        formulas_text = st.text_area("Formüller (her satır: ad = ifade)",
-                                     value="\n".join(f"{k_} = {v}" for k_, v in
-                                                     st.session_state.get("_cfg_formulas", {}).items()),
-                                     key=f"kpif_{key}", placeholder="sepet = tutar_tl / adet")
+        formulas_text = st.text_area("Formüller (her satır: ad = ifade)", key=f"kpif_{key}",
+                                     placeholder="sepet = tutar_tl / adet")
         formulas = parse_computed(formulas_text)
         results = kpi_formulas(data, formulas) if formulas else {}
         if results:
@@ -341,39 +342,39 @@ def section_dashboard(clean: pd.DataFrame, key: str) -> dict | None:
             else:
                 st.caption("Yıllık karşılaştırma için en az 13 ay veri gerekir.")
     with tab_break:
-        if not dim_col:
-            st.info("Kırılım için bir kategori kolonu seçin.")
+        if not dims:
+            st.info("Kırılım için en az bir kategori seçin.")
         else:
             top_n = st.slider("Gösterilecek kategori sayısı (kalanı 'Diğer')", 3, 30, 10, key="dash_topn")
-            b = breakdown_grouped(data, dim_col, measure, agg=agg, top=top_n)
-            left, right = st.columns([3, 2])
-            colors = [PALETTE[i % len(PALETTE)] if not str(v).startswith("Diğer") else "#cbd5e1"
-                      for i, v in enumerate(b[dim_col])]
-            fig = go.Figure(go.Bar(x=b["değer"], y=b[dim_col], orientation="h", marker_color=colors,
-                                   text=[f"%{p:.0f}" for p in b["pay %"]], textposition="outside",
-                                   hovertemplate="%{y}: %{x:,.2f}<extra></extra>"))
-            left.plotly_chart(style_fig(fig, max(280, 30 * len(b) + 60), f"{dim_col} kırılımı")
-                              .update_yaxes(autorange="reversed", automargin=True), use_container_width=True)
-            right.dataframe(b, hide_index=True, use_container_width=True)
-            st.markdown("**Pareto (kümülatif pay)**")
-            pt, needed = pareto(data, dim_col, measure, agg=agg)
-            if len(pt):
-                st.caption(f"Toplamın %80'i {needed} kategoriden oluşuyor (toplam {len(pt)} kategori).")
-                fig3 = go.Figure()
-                fig3.add_bar(x=pt[dim_col], y=pt["değer"], name="Değer", marker_color=PALETTE[0])
-                fig3.add_scatter(x=pt[dim_col], y=pt["kümülatif %"], name="Kümülatif %", yaxis="y2",
-                                 mode="lines+markers", line=dict(color=PALETTE[3], width=3))
-                fig3.add_hline(y=80, yref="y2", line_dash="dot", line_color="#94a3b8")
-                fig3.update_layout(yaxis2=dict(overlaying="y", side="right", range=[0, 105], title="%"))
-                st.plotly_chart(style_fig(fig3, 340), use_container_width=True)
+            for dim_col in dims:
+                st.subheader(dim_col)
+                b = breakdown_grouped(data, dim_col, measure, agg=agg, top=top_n)
+                left, right = st.columns([3, 2])
+                colors = [PALETTE[i % len(PALETTE)] if not str(v).startswith("Diğer") else "#cbd5e1"
+                          for i, v in enumerate(b[dim_col])]
+                fig = go.Figure(go.Bar(x=b["değer"], y=b[dim_col], orientation="h", marker_color=colors,
+                                       text=[f"%{p:.0f}" for p in b["pay %"]], textposition="outside",
+                                       hovertemplate="%{y}: %{x:,.2f}<extra></extra>"))
+                left.plotly_chart(style_fig(fig, max(280, 30 * len(b) + 60), f"{dim_col} kırılımı")
+                                  .update_yaxes(autorange="reversed", automargin=True), use_container_width=True)
+                right.dataframe(b, hide_index=True, use_container_width=True)
+                pt, needed = pareto(data, dim_col, measure, agg=agg)
+                if len(pt):
+                    st.caption(f"{dim_col}: toplamın %80'i {needed} kategoriden oluşuyor (toplam {len(pt)} kategori).")
+                    fig3 = go.Figure()
+                    fig3.add_bar(x=pt[dim_col], y=pt["değer"], name="Değer", marker_color=PALETTE[0])
+                    fig3.add_scatter(x=pt[dim_col], y=pt["kümülatif %"], name="Kümülatif %", yaxis="y2",
+                                     mode="lines+markers", line=dict(color=PALETTE[3], width=3))
+                    fig3.add_hline(y=80, yref="y2", line_dash="dot", line_color="#94a3b8")
+                    fig3.update_layout(yaxis2=dict(overlaying="y", side="right", range=[0, 105], title="%"))
+                    st.plotly_chart(style_fig(fig3, 340), use_container_width=True)
     with tab_pivot:
-        cat_options = [c for c in cats]
-        if not cat_options:
+        if not cats:
             st.info("Pivot için kategori kolonu gerekir.")
         else:
             p1, p2 = st.columns(2)
-            row_col = p1.selectbox("Satırlar", cat_options, key="pv_rows")
-            col_options = [NONE, *[c for c in cat_options if c != row_col]]
+            row_col = p1.selectbox("Satırlar", cats, key="pv_rows")
+            col_options = [NONE, *[c for c in cats if c != row_col]]
             col_col = p2.selectbox("Sütunlar", col_options, key="pv_cols")
             table = pivot(data, row_col, None if col_col == NONE else col_col, measure, agg=agg)
             st.dataframe(table, hide_index=True, use_container_width=True)
@@ -387,20 +388,19 @@ def section_dashboard(clean: pd.DataFrame, key: str) -> dict | None:
             fig = go.Figure(go.Histogram(x=pd.to_numeric(data[measure], errors="coerce").dropna(), nbinsx=30,
                                          marker_color=PALETTE[1]))
             st.plotly_chart(style_fig(fig, 320, f"{measure} dağılımı"), use_container_width=True)
-            st.dataframe(pd.DataFrame([{k_: v for k_, v in ds.items()}]).T.rename(columns={0: "değer"}),
-                         use_container_width=True)
+            st.dataframe(pd.DataFrame([dict(ds)]).T.rename(columns={0: "değer"}), use_container_width=True)
     with tab_data:
         st.caption(f"{len(data):,} satır (filtreli)".replace(",", "."))
         st.dataframe(data.head(500), use_container_width=True)
         st.download_button("Filtreli veriyi CSV indir", data.to_csv(index=False).encode("utf-8-sig"),
                            file_name="filtreli_veri.csv", mime="text/csv", key="dl_csv")
 
-    cfg_out = {"measure": measure, "agg": agg, "date_col": date_col, "period": period, "dim": dim,
+    cfg_out = {"measure": measure, "agg": agg, "date_col": date_col, "period": period, "dims": list(dims),
                "filter_cols": list(filter_cols), "top_n": st.session_state.get("dash_topn", 10),
                "formulas": formulas}
     st.download_button("Dashboard ayarını kaydet (.json)", dashboard_config_to_json(cfg_out).encode("utf-8"),
                        file_name="dashboard_ayari.json", mime="application/json", key=f"dcfg_dl_{key}")
-    return {"data": data, "measure": measure, "agg": agg, "date": dcol, "dim": dim_col, "period": period,
+    return {"data": data, "measure": measure, "agg": agg, "date": dcol, "dims": list(dims), "period": period,
             "formulas": formulas, "kpi_results": results}
 
 
@@ -409,7 +409,8 @@ def section_insights(state: dict | None):
     if state is None:
         st.info("İçgörü için bir ölçü seçin.")
         return
-    for line in auto_insights(state["data"], state["measure"], dim=state["dim"], date_col=state["date"],
+    first = state["dims"][0] if state["dims"] else None
+    for line in auto_insights(state["data"], state["measure"], dim=first, date_col=state["date"],
                               agg=state["agg"]):
         st.markdown(f"- {line}")
 
@@ -419,13 +420,18 @@ def section_export(clean: pd.DataFrame, state: dict | None, log: list[str], rule
     if state is None:
         st.info("Dışa aktarmak için dashboard'da bir ölçü seçin.")
         return
-    data, measure, dim, dcol = state["data"], state["measure"], state["dim"], state["date"]
-    insights = auto_insights(data, measure, dim=dim, date_col=dcol, agg=state["agg"])
+    data, measure, dims, dcol = state["data"], state["measure"], state["dims"], state["date"]
+    first = dims[0] if dims else None
+    insights = auto_insights(data, measure, dim=first, date_col=dcol, agg=state["agg"])
     tables = {"Temiz veri": clean}
-    if dim:
-        tables["Kırılım"] = breakdown(data, dim, measure, agg=state["agg"], top=1000)
-        pt, _ = pareto(data, dim, measure, agg=state["agg"])
-        tables["Pareto"] = pt
+    sections = []
+    for d in dims:
+        bd = breakdown(data, d, measure, agg=state["agg"], top=1000)
+        pt, _ = pareto(data, d, measure, agg=state["agg"])
+        tables[f"Kırılım-{d}"[:31]] = bd
+        tables[f"Pareto-{d}"[:31]] = pt
+        sections.append({"dim": d, "breakdown": breakdown_grouped(data, d, measure, agg=state["agg"], top=10),
+                         "pareto": pt})
     if dcol:
         tables["Yıllık karşılaştırma"] = yoy_table(data, dcol, measure, agg=state["agg"])
     tables["Özet"] = pd.DataFrame({"gösterge": ["Toplam", "Ortalama", "Dolu kayıt", "Medyan"],
@@ -434,32 +440,30 @@ def section_export(clean: pd.DataFrame, state: dict | None, log: list[str], rule
         tables["KPI formülleri"] = pd.DataFrame({"ad": list(state["kpi_results"]),
                                                  "değer": [v for v, _ in state["kpi_results"].values()]})
     if rules.descriptions:
-        tables["Veri sözlüğü"] = pd.DataFrame({"kolon": list(rules.descriptions), "açıklama": list(rules.descriptions.values())})
+        tables["Veri sözlüğü"] = pd.DataFrame({"kolon": list(rules.descriptions),
+                                               "açıklama": list(rules.descriptions.values())})
     tables["Standartlaştırma günlüğü"] = pd.DataFrame({"işlem": log or ["Değişiklik yapılmadı."]})
-    c1, c2, c3 = st.columns(3)
-    c1.download_button("Excel indir (.xlsx)", to_excel_bytes(tables), file_name="analiz.xlsx", key="dl_xlsx",
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    embed = st.checkbox("Plotly'yi rapora göm (çevrimdışı, ~5 MB)", value=True, key="embed_plotly",
-                        help="Kapalıysa rapor küçük olur ama açılırken internet gerekir.")
+
     numeric_vals = pd.to_numeric(data[measure], errors="coerce").dropna()
     hist = None
     if len(numeric_vals):
         counts, edges = np.histogram(numeric_vals, bins=min(30, max(5, len(numeric_vals) // 20)))
         hist = pd.DataFrame({"aralık": [f"{fmt(a)}–{fmt(b)}" for a, b in zip(edges[:-1], edges[1:], strict=False)],
                              "adet": counts})
+    trend_df = trend(data, dcol, measure, agg=state["agg"], period=state["period"]) if dcol else None
+    yoy_df = yoy_table(data, dcol, measure, agg=state["agg"]) if dcol else None
+    embed = st.checkbox("Plotly'yi rapora göm (çevrimdışı, ~5 MB)", value=True, key="embed_plotly",
+                        help="Kapalıysa rapor küçük olur ama açılırken internet gerekir.")
     report = to_dashboard_html(
         f"{measure} dashboard", measure=measure, agg=state["agg"], insights=insights,
         kpis={"Toplam": fmt(kpi(data, measure, "toplam")), "Ortalama": fmt(kpi(data, measure, "ortalama")),
               "Dolu kayıt": fmt_int(kpi(data, measure, "adet")), "Medyan": fmt(kpi(data, measure, "medyan")),
               **{k_: fmt(v) for k_, (v, _) in state["kpi_results"].items() if v is not None}},
-        trend=trend(data, dcol, measure, agg=state["agg"], period=state["period"]) if dcol else None,
-        yoy=yoy_table(data, dcol, measure, agg=state["agg"]) if dcol else None,
-        breakdown=breakdown_grouped(data, dim, measure, agg=state["agg"], top=10) if dim else None,
-        dim=dim,
-        pareto=pareto(data, dim, measure, agg=state["agg"])[0] if dim else None,
-        histogram=hist,
-        pivot=pivot(data, dim, None, measure, agg=state["agg"]) if dim else None,
-        embed_plotly=embed)
+        trend=trend_df, yoy=yoy_df, histogram=hist, sections=sections, embed_plotly=embed)
+
+    c1, c2, c3 = st.columns(3)
+    c1.download_button("Excel indir (.xlsx)", to_excel_bytes(tables), file_name="analiz.xlsx", key="dl_xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     c2.download_button("Dashboard (HTML)", report.encode("utf-8"), file_name="dashboard.html",
                        key="dl_html", mime="text/html",
                        help="Grafikli, tek dosya. Ham veri içermez, yalnızca özet tablolar.")

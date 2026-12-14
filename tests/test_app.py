@@ -32,7 +32,8 @@ def test_dashboard_responds_to_measure_and_dimension_choice():
     at = _sample_app()
     sel = lambda label: [s for s in at.selectbox if s.label == label][0]  # noqa: E731
     sel("Ölçü (sayı)").set_value("tutar_tl").run()
-    sel("Kırılım (kategori)").set_value("sube_adi").run()
+    ms = [m for m in at.multiselect if m.label == "Kırılımlar (birden fazla seçebilirsiniz)"][0]
+    ms.set_value(["sube_adi"]).run()
     assert not at.exception
     assert any(m.label == "Toplam tutar_tl" for m in at.metric)
     assert any("sube_adi" in d.value.columns for d in at.dataframe), "kırılım tablosu yok"
@@ -52,6 +53,15 @@ def test_insights_render_as_bullets():
     assert any("tekrar eden satır" in b for b in bullets)
 
 
+def test_multiple_breakdowns_render_one_section_each():
+    at = _sample_app()
+    ms = [m for m in at.multiselect if m.label == "Kırılımlar (birden fazla seçebilirsiniz)"][0]
+    ms.set_value(["sube_adi", "urun"]).run()
+    assert not at.exception
+    subheaders = [h.value for h in at.subheader]
+    assert "sube_adi" in subheaders and "urun" in subheaders
+
+
 def test_custom_kpi_formula_is_evaluated_in_dashboard():
     at = _sample_app()
     areas = [t for t in at.text_area if t.label == "Formüller (her satır: ad = ifade)"]
@@ -65,7 +75,7 @@ def test_pivot_and_pareto_sections_render():
     at = _sample_app()
     assert any(t.label == "Kırılım ve Pareto" for t in at.tabs)
     assert any(t.label == "Pivot" for t in at.tabs)
-    sel = [s for s in at.selectbox if s.label == "Kırılım (kategori)"][0]
-    sel.set_value("sube_adi").run()
+    ms = [m for m in at.multiselect if m.label == "Kırılımlar (birden fazla seçebilirsiniz)"][0]
+    ms.set_value(["sube_adi"]).run()
     assert not at.exception
     assert any("kategoriden oluşuyor" in c.value for c in at.caption)

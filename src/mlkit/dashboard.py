@@ -177,7 +177,7 @@ def kpi_formulas(df: pd.DataFrame, formulas: dict[str, str]) -> dict[str, tuple[
     return out
 
 
-DASH_FIELDS = ("measure", "agg", "date_col", "period", "dim", "filter_cols", "top_n", "formulas")
+DASH_FIELDS = ("measure", "agg", "date_col", "period", "dims", "filter_cols", "top_n", "formulas")
 
 
 def dashboard_config_to_json(cfg: dict) -> str:
@@ -199,7 +199,7 @@ def dashboard_config_from_json(text: str) -> dict:
     unknown = sorted(set(d) - set(DASH_FIELDS))
     if unknown:
         raise ValueError(f"Bilinmeyen dashboard alanları: {', '.join(unknown)}")
-    types = {"measure": str, "agg": str, "date_col": str, "period": str, "dim": str, "top_n": int,
+    types = {"measure": str, "agg": str, "date_col": str, "period": str, "dims": list, "top_n": int,
              "filter_cols": list, "formulas": dict}
     for key, typ in types.items():
         if key in d and d[key] is not None and not isinstance(d[key], typ):

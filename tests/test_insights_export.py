@@ -78,9 +78,24 @@ def test_dashboard_html_works_without_date_and_escapes_text():
 
     bd = pd.DataFrame({"sube": ["A</script>", "B"], "değer": [10.0, 5.0], "pay %": [66.7, 33.3]})
     html_text = to_dashboard_html("t <b>", measure="tutar", agg="toplam", kpis={"Toplam": "15"},
-                                  insights=["x <i>"], breakdown=bd, dim="sube", embed_plotly=False)
+                                  insights=["x <i>"],
+                                  sections=[{"dim": "sube", "breakdown": bd, "pareto": None}], embed_plotly=False)
     assert "cdn.plot.ly" in html_text
     assert "</script>" not in html_text.split("id='data'")[1].split("</script>")[0]
     assert "&lt;b&gt;" in html_text
     assert "id='trend'" in html_text and "off('trend')" in html_text  # tarih yoksa trend kartı gizlenir
     assert "A<\\/script>" in html_text  # kategori adı veri içinde güvenle kaçışlanmış
+
+
+def test_dashboard_html_is_light_only_and_has_one_section_per_dimension():
+    import pandas as pd
+
+    from mlkit.export import to_dashboard_html
+
+    bd = pd.DataFrame({"x": ["A"], "değer": [1.0], "pay %": [100.0]})
+    html_text = to_dashboard_html("t", measure="m", agg="toplam", kpis={}, insights=[],
+                                  sections=[{"dim": "bir", "breakdown": bd}, {"dim": "iki", "breakdown": bd}],
+                                  embed_plotly=False)
+    assert "prefers-color-scheme" not in html_text  # koyu tema zorlaması yok: grafik yazıları okunur kalır
+    assert "id='bars0'" in html_text and "id='bars1'" in html_text
+    assert "color:'#0f172a'" in html_text  # grafik yazı rengi açık temaya sabit
