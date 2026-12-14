@@ -20,6 +20,7 @@ from mlkit import CustomFeature, PipelineConfig, run
 from mlkit.advanced import (backtest, class_weight_experiment, feature_stability,
                             label_noise_test, nested_cv)
 from mlkit.coverage import coverage_summary
+from mlkit.inputs import parse_matrix
 from mlkit.lags import add_lags
 from mlkit.regression import (REG_MODELS, RegressionConfig, regression_subgroup_table,
                              run_regression, target_transform_experiment)
@@ -75,15 +76,6 @@ def parse_features(text: str) -> tuple:
     return tuple(feats)
 
 
-def parse_matrix(text: str) -> tuple:
-    """'0,1,5; 1,0,2; 4,1,0' → ((0,1,5),(1,0,2),(4,1,0))"""
-    rows = []
-    for part in text.split(";"):
-        if part.strip():
-            rows.append(tuple(float(x.strip().replace(",", ".")) for x in part.split(",") if x.strip()))
-    return tuple(rows)
-
-
 def parse_rules(text: str) -> tuple:
     return tuple(line.strip() for line in text.splitlines() if line.strip())
 
@@ -119,12 +111,18 @@ def config_form(df: pd.DataFrame):
         labels_text = c3.text_input("Sınıf adları", placeholder="0=Geç kalmadı, 1=Geç kaldı")
         locale = c1.selectbox("Sayı biçimi", ["tr", "en"],
                               format_func=lambda v: "Türkçe (1.234 = bin)" if v == "tr" else "İngilizce (1,234 = bin)")
-        fn_cost = c2.number_input("Kaçırma maliyeti (FN)", min_value=0.0, value=1.0)
-        fp_cost = c3.number_input("Yanlış alarm maliyeti (FP)", min_value=0.0, value=1.0)
+        fn_cost = c2.number_input(
+            "Kaçırma maliyeti (FN)", min_value=0.0, value=1.0,
+            help="Gerçek olanı kaçırmanın bedeli (ör. kaçan müşteri başına kayıp TL). "
+                 "1 ve 1 bırakılırsa iki hata eşit kabul edilir; gerçek iş maliyetini girmeniz önerilir.")
+        fp_cost = c3.number_input(
+            "Yanlış alarm maliyeti (FP)", min_value=0.0, value=1.0,
+            help="Olmayanı var sanmanın bedeli (ör. gereksiz inceleme süresi). "
+                 "Eşit değilse eşik, pahalı hataya göre kayar. Maliyet nasıl tahmin edilir: docs/VERI_BILIMI_REHBERI.md, Bölüm 0.")
         metric = c1.selectbox("Model seçim metriği", ["f1", "roc_auc", "pr_auc", "accuracy"])
         cost_text = c2.text_input("Çok sınıflı maliyet matrisi (isteğe bağlı)",
-                                  placeholder="0,1,5; 1,0,2; 4,1,0",
-                                  help="Satır = gerçek sınıf, sütun = tahmin. Sınıflar küçükten büyüğe sıralanır.")
+                                  placeholder="0 1 5 | 1 0 2 | 4 1 0",
+                                  help="Satır = gerçek sınıf, sütun = tahmin. Değerler boşlukla, satırlar '|' ile ayrılır. Sınıflar küçükten büyüğe sıralanır.")
         cal = c3.selectbox("Olasılık kalibrasyonu", list(CAL_LABELS), format_func=CAL_LABELS.get,
                            help="Olasılıkları gerçeğe yaklaştırır. Maliyet eşiği olasılığa dayandığı için önemlidir.")
         enc = c1.selectbox("Kategorik kodlama", list(ENC_LABELS), format_func=ENC_LABELS.get)
