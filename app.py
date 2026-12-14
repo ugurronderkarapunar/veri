@@ -23,6 +23,7 @@ from mlkit.costs import choose_threshold, cost_curve
 from mlkit.coverage import coverage_summary
 from mlkit.evaluation import drift_table, local_effects, partial_dependence_table, subgroup_table
 from mlkit.forecast import ForecastConfig, run_forecast, walk_forward
+from mlkit.gates import data_gate
 from mlkit.inputs import parse_matrix
 from mlkit.lags import add_lags
 from mlkit.loading import TableLoadError, is_excel, list_sheets, read_table
@@ -195,6 +196,24 @@ def train_and_store(cfg: PipelineConfig, df: pd.DataFrame):
     cache[key] = res
     st.session_state["result"] = res
     st.session_state.setdefault("history", []).append(experiment_record(res, fingerprint))
+
+
+GATE_TITLES = {
+    "tamam": "Veri kapısı açık: bu veriyle eğitime başlanabilir.",
+    "dikkat": "Veri kapısı dikkatle açık: sonuçları yorumlarken dikkatli olun.",
+    "kapalı": "Veri kapısı kapalı: bu veriyle güvenilir bir sonuç çıkmaz, eğitim yapılmayacak.",
+}
+GATE_ICON = {"tamam": "✅", "dikkat": "⚠️", "kapalı": "⛔"}
+
+
+def render_gate(gate: dict) -> bool:
+    """Veri kapısını gösterir. Kapalıysa False döner ve eğitim yapılmaz."""
+    show = {"tamam": st.success, "dikkat": st.warning, "kapalı": st.error}[gate["durum"]]
+    show(GATE_TITLES[gate["durum"]])
+    with st.expander("Veri kapısı kontrolleri", expanded=gate["durum"] != "tamam"):
+        for c in gate["kontroller"]:
+            st.markdown(f"{GATE_ICON[c['durum']]} **{c['kontrol']}:** {c['açıklama']}")
+    return gate["durum"] != "kapalı"
 
 
 def render_verdict(res):
@@ -657,6 +676,8 @@ def render_auto(df: pd.DataFrame, task: str):
         submitted = st.form_submit_button("Otomatik eğit", type="primary")
     if not submitted:
         return
+    if not render_gate(data_gate(df, target)):
+        return
     try:
         plan = auto_plan(df, target, fn_cost=fn_cost, fp_cost=fp_cost, capacity=capacity,
                          budget=budget, exclude=tuple(exclude))
@@ -832,7 +853,7 @@ def main():
         return
 
     cfg = config_form(df)
-    if cfg is not None:
+    if cfg is not None and render_gate(data_gate(df, cfg.target)):
         train_and_store(cfg, df)
 
     res = st.session_state.get("result")
