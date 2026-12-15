@@ -223,14 +223,15 @@ def to_dashboard_html(title: str, *, measure: str, agg: str, kpis: dict[str, str
                       trend: pd.DataFrame | None = None, yoy: pd.DataFrame | None = None,
                       histogram: pd.DataFrame | None = None, sections: list[dict] | None = None,
                       compare: dict | None = None, targets: dict | None = None,
-                      embed_plotly: bool = True) -> str:
+                      embed_plotly: bool = True, partial_last: bool = False) -> str:
     """Tek dosyalık, grafikli dashboard. Ham veri gömülmez; yalnızca hazır özet tablolar gömülür.
 
     sections: her kırılım için {'dim', 'breakdown' (değer, pay %), 'pareto' (değer, kümülatif %) veya None,
               'drill' ({'sub', 'rows'}) veya None}. Çubuğa tıklanınca alt kırılım açılır.
     compare:  {'dim', 'prev_label', 'cur_label', 'table'} (analysis.compare_periods çıktısı).
     targets:  {'dim', 'table'} (analysis.target_table çıktısı).
-    notes:    yanıltmayı önleyen uyarılar (hariç tutmalar, eksik son dönem, toplanamayan ölçüler)."""
+    notes:    yanıltmayı önleyen uyarılar (hariç tutmalar, eksik son dönem, toplanamayan ölçüler).
+    partial_last: son dönem eksikse grafikte o nokta içi boş gösterilir."""
     import json
 
     from plotly.offline import get_plotlyjs
@@ -239,7 +240,8 @@ def to_dashboard_html(title: str, *, measure: str, agg: str, kpis: dict[str, str
     payload = {
         "measure": measure, "agg": agg, "kpis": list(kpis.items()), "insights": insights,
         "summary": summary, "notes": notes or [],
-        "trend": _records(trend), "yoy": _records(yoy), "histogram": _records(histogram),
+        "trend": _records(trend), "partial_last": bool(partial_last),
+        "yoy": _records(yoy), "histogram": _records(histogram),
         "sections": [{"dim": str(sec["dim"]), "breakdown": _records(sec.get("breakdown")),
                       "pareto": _records(sec.get("pareto")), "drill": sec.get("drill")} for sec in sections],
         "compare": ({"dim": compare["dim"], "prev_label": compare["prev_label"], "cur_label": compare["cur_label"],
@@ -368,7 +370,8 @@ document.getElementById('ins').innerHTML=(D.insights||[]).map(i=>`<li>${esc(i)}<
 
 if(D.trend&&D.trend.length){
   Plotly.newPlot('trend',[{x:D.trend.map(r=>r['dönem']),y:D.trend.map(r=>r['değer']),type:'scatter',mode:'lines+markers',
-    line:{color:PAL[0],width:3,shape:'spline',smoothing:0.5},marker:{size:8,color:'#fff',line:{color:PAL[0],width:2.5}},
+    line:{color:PAL[0],width:3,shape:'spline',smoothing:0.5},
+    marker:{size:9,color:D.trend.map((r,i)=>(D.partial_last&&i===D.trend.length-1)?'#f1f5f9':'#fff'),line:{color:PAL[0],width:2.5}},
     fill:'tozeroy',fillcolor:'rgba(37,99,235,.08)',hovertemplate:'%{x|%d.%m.%Y}<br><b>%{y:,.2f}</b><extra></extra>'}],
     merge({title:ttl(D.measure+' · '+D.agg+' (dönem)'),height:330}),cfg);
 } else { hide('trend'); }

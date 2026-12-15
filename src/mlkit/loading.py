@@ -7,6 +7,8 @@ import pandas as pd
 
 EXCEL_EXT = (".xlsx", ".xlsm", ".xls")
 CSV_ENCODINGS = ("utf-8-sig", "cp1254", "latin-1")
+MAX_FILE_MB = 50      # bundan büyük dosya okunmadan reddedilir
+MAX_ROWS = 200_000    # bundan fazla satır reddedilir; Streamlit'in bellek ve hız sınırı için
 
 
 class TableLoadError(RuntimeError):
@@ -60,11 +62,22 @@ def _read_excel_table(data: bytes, sheet: str | None) -> pd.DataFrame:
     return df.dropna(axis=1, how="all")
 
 
+def check_limits(df: pd.DataFrame) -> pd.DataFrame:
+    """Satır sınırını denetler. Sınır aşılırsa kullanıcıya ne yapacağını söyleyen hata verir."""
+    if len(df) > MAX_ROWS:
+        raise TableLoadError(
+            f"Dosyada {len(df):,} satır var; en fazla {MAX_ROWS:,} satır desteklenir. "
+            "Veriyi tarihe ya da kategoriye göre bölüp ayrı ayrı yükleyin.".replace(",", "."))
+    return df
+
+
 def read_table(name: str, data: bytes, sheet: str | None = None) -> pd.DataFrame:
     """CSV veya Excel'i DataFrame'e çevirir. CSV kodlaması UTF-8, Türkçe Windows (cp1254) sırasıyla denenir."""
+    if len(data) > MAX_FILE_MB * 1024 * 1024:
+        raise TableLoadError(f"Dosya {len(data) / 1024 / 1024:.0f} MB; en fazla {MAX_FILE_MB} MB yüklenebilir.")
     if is_excel(name):
         try:
-            return _read_excel_table(data, sheet)
+            return check_limits(_read_excel_table(data, sheet))
         except ImportError as exc:
             raise TableLoadError(_engine_message(name)) from exc
         except Exception as exc:
@@ -76,7 +89,7 @@ def read_table(name: str, data: bytes, sheet: str | None = None) -> pd.DataFrame
             df = pd.read_csv(io.BytesIO(data), sep=None, engine="python", encoding=enc)
             if df.empty:
                 raise TableLoadError("Dosyada veri satırı bulunamadı.")
-            return df
+            return check_limits(df)
         except UnicodeDecodeError:
             continue
         except Exception as exc:

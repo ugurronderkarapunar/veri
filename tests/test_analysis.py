@@ -112,3 +112,24 @@ def test_exclusion_accepts_original_column_name():
     rules = StandardRules(exclude=[{"column": "Şube Adı", "op": "eq", "value": "Ankara"}])
     clean, log, stats = standardize_full(d, rules)
     assert stats["excluded"] == 1 and clean["sube_adi"].tolist() == ["İzmir"]
+
+
+def test_thin_categories_counts_only_small_groups():
+    from mlkit.analysis import MIN_RECORDS, thin_categories
+
+    d = pd.DataFrame({"şube": ["A"] * 6 + ["B"] * 2 + [None]})
+    assert thin_categories(d, "şube") == ["B"]
+    assert thin_categories(d, "şube", min_n=MIN_RECORDS + 10) == ["A", "B"]
+    assert thin_categories(d.iloc[0:0], "şube") == []
+
+
+def test_applied_notes_describe_each_rule_and_stay_silent_when_nothing_applies():
+    from mlkit.analysis import applied_notes
+
+    assert applied_notes() == []
+    notes = applied_notes(excluded=3, filters={"şube": ["A"]}, partial=True, additive=False, agg="ortalama",
+                          compare_name="ekim.xlsx", targets=2, thin=["B"])
+    text = " | ".join(notes)
+    for fragment in ("3 satırı", "şube (1 değer)", "Son dönem eksik", "ekim.xlsx", "2 kategori için hedef",
+                     "toplanamaz", "B"):
+        assert fragment in text

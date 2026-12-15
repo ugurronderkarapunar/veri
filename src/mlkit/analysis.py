@@ -144,3 +144,38 @@ def drill_detail(df: pd.DataFrame, dims: list[str], measure: str, agg: str = "to
             rows[cat] = breakdown(part, sub, measure, agg=agg, top=top).to_dict(orient="records")
         out[dim] = {"sub": sub, "rows": rows}
     return out
+
+
+MIN_RECORDS = 5  # bundan az kaydı olan kategorilerde yüzde ve ortalama güvenilir değildir
+
+
+def thin_categories(df: pd.DataFrame, dim: str, min_n: int = MIN_RECORDS) -> list[str]:
+    """Kayıt sayısı min_n'den az olan kategoriler (boş değerler sayılmaz)."""
+    if df.empty or dim not in df.columns:
+        return []
+    counts = df[dim].dropna().astype(str).value_counts()
+    return [str(name) for name, n in counts.items() if n < min_n]
+
+
+def applied_notes(*, excluded: int = 0, filters: dict | None = None, partial: bool = False,
+                  additive: bool = True, agg: str = "toplam", compare_name: str | None = None,
+                  targets: int = 0, thin: list[str] | None = None, min_n: int = MIN_RECORDS) -> list[str]:
+    """Dashboard'da ve raporda gösterilen 'neler uygulandı' ve uyarı satırları.
+    Yanıltmaması için her kural etkisini açıkça yazar."""
+    notes: list[str] = []
+    if excluded:
+        notes.append(f"Hariç tutma kuralları {excluded} satırı çıkardı; bu satırlar hiçbir hesapta yok.")
+    if filters:
+        notes.append("Filtre uygulandı: " + "; ".join(f"{col} ({len(vals)} değer)" for col, vals in filters.items()))
+    if partial:
+        notes.append("Son dönem eksik; değişim ve özet bu dönemi dışarıda bırakır.")
+    if compare_name:
+        notes.append(f"Dönem karşılaştırması: {compare_name} ile kategori bazında fark gösterilir.")
+    if targets:
+        notes.append(f"{targets} kategori için hedef tanımlı; hedefi olmayanlar 'hedef yok' olarak görünür.")
+    if not additive:
+        notes.append(f"'{agg}' toplanamaz bir ölçü: kategori payı ve Pareto gösterilmez.")
+    if thin:
+        shown = ", ".join(thin[:8]) + (" ..." if len(thin) > 8 else "")
+        notes.append(f"Şu kategorilerde {min_n} kayıttan az veri var; yüzde ve ortalama güvenilir olmayabilir: {shown}")
+    return notes
