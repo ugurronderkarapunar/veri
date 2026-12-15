@@ -135,13 +135,14 @@ def _tab_trend(data, t, dcol, measure, agg, period, partial) -> None:
     if t.empty:
         st.info("Seçilen aralıkta tarihli veri yok.")
         return
-    colors = ["#ffffff"] * len(t)
-    if partial:
-        colors[-1] = "#94a3b8"  # eksik son dönem: içi boş nokta
+    fills = ["#ffffff"] * len(t)
+    edges = ["#2563eb"] * len(t)
+    if partial:  # eksik son dönem: soluk, içi boş nokta
+        fills[-1], edges[-1] = "#f1f5f9", "#94a3b8"
     fig = go.Figure(go.Scatter(
         x=t["dönem"], y=t["değer"], mode="lines+markers", name="Dönem",
         line=dict(color="#2563eb", width=3, shape="spline"),
-        marker=dict(size=9, color=colors, line=dict(color="#2563eb", width=2.5)),
+        marker=dict(size=9, color=fills, line=dict(color=edges, width=2.5)),
         fill="tozeroy", fillcolor="rgba(37,99,235,0.08)",
         hovertemplate="%{x|%d.%m.%Y}<br><b>%{y:,.2f}</b><extra></extra>"))
     st.plotly_chart(_style(fig, 340, f"{measure} · {agg} ({period} bazında)"), use_container_width=True)

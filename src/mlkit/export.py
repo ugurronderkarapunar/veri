@@ -352,12 +352,16 @@ const TXT='#0f172a',MUTED='#64748b',GRID='#eef2f7';
 const BASE={font:{family:'Inter, system-ui, -apple-system, Segoe UI, sans-serif',size:13,color:TXT},
   paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',margin:{l:12,r:24,t:44,b:36},
   hoverlabel:{bgcolor:'#fff',bordercolor:'#e2e8f0',font:{color:TXT,size:13}},
-  xaxis:{gridcolor:GRID,zerolinecolor:'#cbd5e1',tickfont:{color:MUTED}},
-  yaxis:{gridcolor:GRID,zerolinecolor:'#cbd5e1',tickfont:{color:MUTED}},
+  xaxis:{gridcolor:GRID,zerolinecolor:'#cbd5e1',tickfont:{color:MUTED},automargin:true},
+  yaxis:{gridcolor:GRID,zerolinecolor:'#cbd5e1',tickfont:{color:MUTED},automargin:true},
   legend:{orientation:'h',y:1.12,font:{color:MUTED}}};
 const merge=o=>{const x=o.xaxis||{},y=o.yaxis||{};
   return Object.assign({},BASE,o,{xaxis:Object.assign({},BASE.xaxis,x),yaxis:Object.assign({},BASE.yaxis,y)});};
 const cfg={responsive:true,displayModeBar:false};
+// Yazdırmadan önce ve pencere boyu değişince bütün grafikler yeni genişliğe göre çizilir.
+function resizeAllCharts(){document.querySelectorAll('.js-plotly-plot').forEach(g=>{try{Plotly.Plots.resize(g);}catch(e){}});}
+window.addEventListener('beforeprint',resizeAllCharts);
+window.addEventListener('resize',resizeAllCharts);
 const ttl=t=>({text:t,font:{size:15,color:TXT},x:0,xanchor:'left'});
 const hide=id=>{const el=document.getElementById(id); const c=el&&el.closest('.card,.panel'); if(c) c.style.display='none';};
 const badge=d=>{const map={'yeni':'b-yeni','kayboldu':'b-kayboldu','değişti':'b-degisti','aynı':'b-aynı','değişmedi':'b-degismedi'};
@@ -371,7 +375,8 @@ document.getElementById('ins').innerHTML=(D.insights||[]).map(i=>`<li>${esc(i)}<
 if(D.trend&&D.trend.length){
   Plotly.newPlot('trend',[{x:D.trend.map(r=>r['dönem']),y:D.trend.map(r=>r['değer']),type:'scatter',mode:'lines+markers',
     line:{color:PAL[0],width:3,shape:'spline',smoothing:0.5},
-    marker:{size:9,color:D.trend.map((r,i)=>(D.partial_last&&i===D.trend.length-1)?'#f1f5f9':'#fff'),line:{color:PAL[0],width:2.5}},
+    marker:{size:9,color:D.trend.map((r,i)=>(D.partial_last&&i===D.trend.length-1)?'#f1f5f9':'#fff'),
+      line:{color:D.trend.map((r,i)=>(D.partial_last&&i===D.trend.length-1)?'#94a3b8':PAL[0]),width:2.5}},
     fill:'tozeroy',fillcolor:'rgba(37,99,235,.08)',hovertemplate:'%{x|%d.%m.%Y}<br><b>%{y:,.2f}</b><extra></extra>'}],
     merge({title:ttl(D.measure+' · '+D.agg+' (dönem)'),height:330}),cfg);
 } else { hide('trend'); }

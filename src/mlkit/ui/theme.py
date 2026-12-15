@@ -43,15 +43,14 @@ div[data-testid="stTabs"] button[role="tab"] { font-weight: 600; font-size: 0.95
 div[data-testid="stTabs"] div[role="tablist"] { gap: 0.6rem; }
 .score { font-size: 2.6rem; font-weight: 750; line-height: 1; }
 .score-good { color: var(--ok); } .score-mid { color: var(--warn); } .score-bad { color: var(--bad); }
-/* Yükleyici metinleri Türkçe: İngilizce metinler gizlenir, yerine Türkçe içerik eklenir. */
-[data-testid="stFileUploaderDropzoneInstructions"] > div > span { font-size: 0; }
-[data-testid="stFileUploaderDropzoneInstructions"] > div > span::after {
-  content: "Dosyayı buraya sürükleyin"; font-size: 1rem; }
-[data-testid="stFileUploaderDropzoneInstructions"] > div > small { font-size: 0; }
-[data-testid="stFileUploaderDropzoneInstructions"] > div > small::after {
+/* Yükleyici metinleri Türkçe. Boş yükleyicide düğme metni bir <p> içindedir, alt bilgi tek bir <span>.
+   Kaldır ve 'ekle' düğmelerine dokunulmaz; onların yazısı zaten simgeyle okunur. */
+[data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] p { font-size: 0; }
+[data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] p::after {
+  content: "Dosya seç"; font-size: .95rem; }
+[data-testid="stFileUploaderDropzoneInstructions"] span { font-size: 0; }
+[data-testid="stFileUploaderDropzoneInstructions"] span::after {
   content: "En fazla 50 MB · CSV, XLSX, XLSM, XLS"; font-size: .8rem; opacity: .75; }
-[data-testid="stFileUploaderDropzone"] button { font-size: 0; }
-[data-testid="stFileUploaderDropzone"] button::after { content: "Dosya seç"; font-size: .9rem; }
 .stAppDeployButton { display: none; }
 </style>
 """
