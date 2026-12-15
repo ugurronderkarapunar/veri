@@ -8,12 +8,45 @@ import pandas as pd
 
 
 def to_excel_bytes(sheets: dict[str, pd.DataFrame]) -> bytes:
-    """Her tablo ayrı bir sayfaya yazılır. Excel sayfa adı en çok 31 karakter olabilir."""
+    """Her tablo ayrı bir sayfaya yazılır (Excel sayfa adı en çok 31 karakter). Kırılım ve yıllık
+    karşılaştırma sayfalarına Excel'in kendi grafikleri eklenir."""
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         for name, table in sheets.items():
             table.to_excel(writer, sheet_name=str(name)[:31], index=False)
-    return buf.getvalue()
+    return _add_excel_charts(buf.getvalue(), sheets)
+
+
+def _add_excel_charts(xlsx: bytes, sheets: dict[str, pd.DataFrame]) -> bytes:
+    from openpyxl import load_workbook
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.utils import get_column_letter
+
+    wb = load_workbook(io.BytesIO(xlsx))
+    for name, table in sheets.items():
+        title = str(name)[:31]
+        if title not in wb.sheetnames or table.empty or len(table.columns) < 2:
+            continue
+        cols = [str(c) for c in table.columns]
+        if title.startswith("Kırılım-") and "değer" in cols:
+            value_cols, horizontal = [cols.index("değer")], True
+        elif title.startswith("Yıllık") and {"geçen yıl", "bu yıl"} <= set(cols):
+            value_cols, horizontal = [cols.index("geçen yıl"), cols.index("bu yıl")], False
+        else:
+            continue
+        ws = wb[title]
+        chart = BarChart()
+        chart.type = "bar" if horizontal else "col"
+        chart.title = title
+        chart.style = 10
+        chart.height, chart.width = 9, 16
+        for idx in value_cols:
+            chart.add_data(Reference(ws, min_col=idx + 1, min_row=1, max_row=len(table) + 1), titles_from_data=True)
+        chart.set_categories(Reference(ws, min_col=1, min_row=2, max_row=len(table) + 1))
+        ws.add_chart(chart, f"{get_column_letter(len(cols) + 2)}2")
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
 
 
 def to_html_report(title: str, kpis: dict[str, str], insights: list[str], tables: dict[str, pd.DataFrame]) -> str:
@@ -184,25 +217,37 @@ def _records(df: pd.DataFrame | None) -> list[dict] | None:
 
 
 
+
 def to_dashboard_html(title: str, *, measure: str, agg: str, kpis: dict[str, str], insights: list[str],
+                      summary: str = "", notes: list[str] | None = None,
                       trend: pd.DataFrame | None = None, yoy: pd.DataFrame | None = None,
                       histogram: pd.DataFrame | None = None, sections: list[dict] | None = None,
+                      compare: dict | None = None, targets: dict | None = None,
                       embed_plotly: bool = True) -> str:
     """Tek dosyalık, grafikli dashboard. Ham veri gömülmez; yalnızca hazır özet tablolar gömülür.
 
-    trend: 'dönem','değer' · yoy: 'ay','geçen yıl','bu yıl' · histogram: 'aralık','adet'
-    sections: her kırılım için {'dim': kolon adı, 'breakdown': 'değer','pay %' tablosu,
-              'pareto': 'değer','kümülatif %' tablosu (ikisi de None olabilir)}.
-    Sayfa her zaman açık temadır: işletim sistemi koyu tema olsa bile yazılar okunur."""
+    sections: her kırılım için {'dim', 'breakdown' (değer, pay %), 'pareto' (değer, kümülatif %) veya None,
+              'drill' ({'sub', 'rows'}) veya None}. Çubuğa tıklanınca alt kırılım açılır.
+    compare:  {'dim', 'prev_label', 'cur_label', 'table'} (analysis.compare_periods çıktısı).
+    targets:  {'dim', 'table'} (analysis.target_table çıktısı).
+    notes:    yanıltmayı önleyen uyarılar (hariç tutmalar, eksik son dönem, toplanamayan ölçüler)."""
     import json
 
     from plotly.offline import get_plotlyjs
 
     sections = sections or []
-    payload = {"measure": measure, "agg": agg, "kpis": list(kpis.items()), "insights": insights,
-               "trend": _records(trend), "yoy": _records(yoy), "histogram": _records(histogram),
-               "sections": [{"dim": str(sec["dim"]), "breakdown": _records(sec.get("breakdown")),
-                             "pareto": _records(sec.get("pareto"))} for sec in sections]}
+    payload = {
+        "measure": measure, "agg": agg, "kpis": list(kpis.items()), "insights": insights,
+        "summary": summary, "notes": notes or [],
+        "trend": _records(trend), "yoy": _records(yoy), "histogram": _records(histogram),
+        "sections": [{"dim": str(sec["dim"]), "breakdown": _records(sec.get("breakdown")),
+                      "pareto": _records(sec.get("pareto")), "drill": sec.get("drill")} for sec in sections],
+        "compare": ({"dim": compare["dim"], "prev_label": compare["prev_label"], "cur_label": compare["cur_label"],
+                     "rows": _records(compare["table"])} if compare and compare.get("table") is not None
+                    and not compare["table"].empty else None),
+        "targets": ({"dim": targets["dim"], "rows": _records(targets["table"])}
+                    if targets and targets.get("table") is not None and not targets["table"].empty else None),
+    }
     data_json = json.dumps(payload, ensure_ascii=False, default=str).replace("</", "<\\/")
     e = html.escape
     sec_html = []
@@ -211,11 +256,15 @@ def to_dashboard_html(title: str, *, measure: str, agg: str, kpis: dict[str, str
         table_html = (table.round(2).to_html(index=False, escape=True, classes="pv")
                       if table is not None and not table.empty else "")
         sec_html.append(
-            f"<section class='card sec' id='sec{i}'><h2>{e(str(sec['dim']))} kırılımı</h2>"
+            f"<section class='card sec' id='sec{i}'>"
+            f"<div class='sec-head'><h2>{e(str(sec['dim']))} kırılımı</h2>"
+            "<span class='hint'>Bir çubuğa tıklayın: alt kırılım açılır</span></div>"
             "<div class='grid2'>"
-            f"<div class='card'><div id='bars{i}'></div></div>"
-            f"<div class='card'><div id='pareto{i}'></div></div></div>"
-            f"<div class='tbl'>{table_html}</div></section>")
+            f"<div class='panel'><div id='bars{i}'></div></div>"
+            f"<div class='panel'><div id='pareto{i}'></div></div></div>"
+            f"<div class='panel drill' id='drill{i}' style='display:none'></div>"
+            f"<details class='tblwrap'><summary>Tabloyu göster</summary><div class='tbl'>{table_html}</div></details>"
+            "</section>")
     plotly_tag = f"<script>{get_plotlyjs()}</script>" if embed_plotly else f"<script src='{PLOTLY_CDN}'></script>"
     return (
         "<!DOCTYPE html><html lang='tr'><head><meta charset='utf-8'>"
@@ -223,13 +272,18 @@ def to_dashboard_html(title: str, *, measure: str, agg: str, kpis: dict[str, str
         "<meta name='color-scheme' content='light'>"
         f"<title>{e(title)}</title><style>{_DASH_CSS}</style></head><body>"
         "<header><div class='kicker'>Dashboard</div>"
-        f"<h1>{e(title)}</h1></header><main>"
+        f"<h1>{e(title)}</h1><p class='summary' id='summary'></p>"
+        "<ul class='notes' id='notes'></ul></header><main>"
         "<section class='kpis' id='kpis'></section>"
         "<section class='grid2'><div class='card'><div id='trend'></div></div>"
-        "<div class='card'><h2>İçgörüler</h2><ul id='ins'></ul></div></section>"
+        "<div class='card'><h2>İçgörüler</h2><ul class='list' id='ins'></ul></div></section>"
         "<section class='grid2' id='rowYoy'><div class='card'><div id='yoy'></div></div>"
         "<div class='card'><div id='hist'></div></div></section>"
         + "".join(sec_html) +
+        "<section class='card' id='cmp'><h2>Dönem karşılaştırması</h2><div id='cmpChart'></div>"
+        "<div class='tbl' id='cmpTbl'></div></section>"
+        "<section class='card' id='tgt'><h2>Hedef ve gerçekleşme</h2><div id='tgtChart'></div>"
+        "<div class='tbl' id='tgtTbl'></div></section>"
         "</main>"
         f"{plotly_tag}"
         f"<script id='data' type='application/json'>{data_json}</script>"
@@ -239,78 +293,164 @@ def to_dashboard_html(title: str, *, measure: str, agg: str, kpis: dict[str, str
 
 _DASH_CSS = """
 :root{--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;--brand2:#7c3aed;color-scheme:light}
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);
-background:linear-gradient(180deg,#f8fafc,#eef2ff 60%,#f8fafc);min-height:100vh}
-header{padding:2rem 2.5rem 0}.kicker{font-size:.75rem;letter-spacing:.12em;text-transform:uppercase;color:var(--brand);font-weight:700}
-h1{margin:.2rem 0 0;font-size:2rem;letter-spacing:-.02em}
-main{padding:1rem 2.5rem 3rem;max-width:1200px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:1rem;margin:.5rem 0 1rem}
-.kpi,.card{background:#fff;color:var(--ink);border:1px solid var(--line);border-radius:20px;padding:1.1rem 1.25rem;
-box-shadow:0 1px 2px rgba(15,23,42,.04)}
-.kpi small{color:var(--muted);font-size:.8rem}.kpi b{display:block;font-size:1.5rem;margin-top:.25rem}
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);
+background:linear-gradient(180deg,#f8fafc,#eef2ff 55%,#f8fafc);min-height:100vh;line-height:1.5}
+header{padding:2.2rem 2.5rem 1.2rem;background:linear-gradient(135deg,#1e3a8a,#2563eb 60%,#7c3aed);color:#fff}
+.kicker{font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;opacity:.8;font-weight:700}
+h1{margin:.25rem 0 .4rem;font-size:2rem;letter-spacing:-.02em}
+.summary{margin:0;max-width:880px;font-size:1rem;opacity:.95}
+.notes{margin:.9rem 0 0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:.45rem}
+.notes li{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.3);border-radius:999px;padding:.25rem .7rem;font-size:.8rem}
+.notes:empty{display:none}
+main{padding:1.2rem 2.5rem 3rem;max-width:1220px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:1rem;margin:0 0 1rem}
+.kpi,.card,.panel{background:#fff;border:1px solid var(--line);border-radius:18px;padding:1.1rem 1.25rem;box-shadow:0 1px 3px rgba(15,23,42,.05)}
+.kpi small{color:var(--muted);font-size:.78rem;text-transform:uppercase;letter-spacing:.06em;font-weight:600}
+.kpi b{display:block;font-size:1.7rem;margin-top:.2rem;letter-spacing:-.01em}
 .grid2{display:grid;grid-template-columns:3fr 2fr;gap:1rem;margin-bottom:1rem}
-.grid2 .card{min-width:0}
-.sec{margin-bottom:1rem}.sec>.grid2{margin-top:.5rem}
-@media(max-width:820px){.grid2{grid-template-columns:1fr}}
-@media(max-width:600px){header,main{padding-left:1rem;padding-right:1rem}h1{font-size:1.5rem}}
-h2{font-size:1.05rem;margin:0 0 .6rem}ul{margin:.2rem 0 0 1.1rem;padding:0;line-height:1.6}
-.tbl{overflow:auto}table.pv{border-collapse:collapse;font-size:.9rem;margin-top:.5rem}
-table.pv td,table.pv th{border-bottom:1px solid var(--line);padding:.4rem .7rem;white-space:nowrap}
-table.pv th{text-align:left;color:var(--muted);font-weight:600}
+.grid2 .card,.grid2 .panel{min-width:0}
+.sec{margin-bottom:1rem}.sec-head{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;flex-wrap:wrap}
+.sec>.grid2{margin-top:.6rem}
+.panel{padding:.9rem 1rem;box-shadow:none;background:#fcfdff}
+.drill{margin-top:.8rem}
+.hint{font-size:.8rem;color:var(--muted)}
+h2{font-size:1.05rem;margin:0 0 .5rem}
+.list{margin:.2rem 0 0 1.1rem;padding:0;line-height:1.7}
+.tblwrap{margin-top:.6rem}.tblwrap summary{cursor:pointer;color:var(--brand);font-size:.9rem}
+.tbl{overflow:auto}
+table.pv,table.t{border-collapse:collapse;font-size:.9rem;margin-top:.5rem}
+table.pv td,table.pv th,table.t td,table.t th{border-bottom:1px solid var(--line);padding:.42rem .7rem;white-space:nowrap;text-align:left}
+table.pv th,table.t th{color:var(--muted);font-weight:600}
+.num{text-align:right}
+.badge{display:inline-block;border-radius:999px;padding:.05rem .5rem;font-size:.75rem;font-weight:600}
+.b-yeni{background:#dcfce7;color:#166534}.b-kayboldu{background:#fee2e2;color:#991b1b}
+.b-degisti{background:#e0e7ff;color:#3730a3}.b-aynı,.b-degismedi{background:#f1f5f9;color:#475569}
+.ok{color:#059669;font-weight:600}.warn{color:#b45309;font-weight:600}
+@media(max-width:860px){.grid2{grid-template-columns:1fr}}
+@media(max-width:600px){header,main{padding-left:1rem;padding-right:1rem}h1{font-size:1.45rem}}
+@media print{
+  body{background:#fff}header{background:#1e3a8a!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .card,.kpi,.panel{box-shadow:none;break-inside:avoid}
+  section{break-inside:avoid}.tblwrap summary{display:none}.tblwrap{display:block}
+  main{padding:.5rem}
+}
 """
 
 _DASH_JS = """
 (function(){
 const D=JSON.parse(document.getElementById('data').textContent);
-const esc=t=>String(t).replace(/[<&>]/g,ch=>({'<':'&lt;','&':'&amp;','>':'&gt;'}[ch]));
-const fmt=v=>Number(v).toLocaleString('tr-TR',{maximumFractionDigits:2});
-const LAY={font:{color:'#0f172a',family:'system-ui,-apple-system,Segoe UI,sans-serif',size:13},
-  paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',template:'plotly_white',margin:{l:60,r:30,t:50,b:40}};
-const C=['#2563eb','#7c3aed','#0891b2','#db2777','#d97706','#059669','#64748b'];
+const esc=t=>String(t).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+const nf=new Intl.NumberFormat('tr-TR',{maximumFractionDigits:2});
+const isNum=v=>v!==null&&v!==undefined&&!Number.isNaN(Number(v));
+const fmt=v=>isNum(v)?nf.format(Number(v)):'—';
+const pct=v=>isNum(v)?'%'+nf.format(Number(v)):'—';
+const PAL=['#2563eb','#7c3aed','#0891b2','#db2777','#d97706','#059669','#64748b','#0ea5e9'];
+const TXT='#0f172a',MUTED='#64748b',GRID='#eef2f7';
+const BASE={font:{family:'Inter, system-ui, -apple-system, Segoe UI, sans-serif',size:13,color:TXT},
+  paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',margin:{l:12,r:24,t:44,b:36},
+  hoverlabel:{bgcolor:'#fff',bordercolor:'#e2e8f0',font:{color:TXT,size:13}},
+  xaxis:{gridcolor:GRID,zerolinecolor:'#cbd5e1',tickfont:{color:MUTED}},
+  yaxis:{gridcolor:GRID,zerolinecolor:'#cbd5e1',tickfont:{color:MUTED}},
+  legend:{orientation:'h',y:1.12,font:{color:MUTED}}};
+const merge=o=>{const x=o.xaxis||{},y=o.yaxis||{};
+  return Object.assign({},BASE,o,{xaxis:Object.assign({},BASE.xaxis,x),yaxis:Object.assign({},BASE.yaxis,y)});};
 const cfg={responsive:true,displayModeBar:false};
-const off=id=>{const el=document.getElementById(id); const c=el&&el.closest('.card'); if(c) c.style.display='none';};
+const ttl=t=>({text:t,font:{size:15,color:TXT},x:0,xanchor:'left'});
+const hide=id=>{const el=document.getElementById(id); const c=el&&el.closest('.card,.panel'); if(c) c.style.display='none';};
+const badge=d=>{const map={'yeni':'b-yeni','kayboldu':'b-kayboldu','değişti':'b-degisti','aynı':'b-aynı','değişmedi':'b-degismedi'};
+  return `<span class='badge ${map[d]||'b-aynı'}'>${esc(d)}</span>`;};
+
 document.getElementById('kpis').innerHTML=D.kpis.map(([l,v])=>`<div class='kpi'><small>${esc(l)}</small><b>${esc(v)}</b></div>`).join('');
-document.getElementById('ins').innerHTML=D.insights.map(i=>`<li>${esc(i)}</li>`).join('')||'<li>İçgörü yok.</li>';
+document.getElementById('summary').textContent=D.summary||'';
+document.getElementById('notes').innerHTML=(D.notes||[]).map(n=>`<li>${esc(n)}</li>`).join('');
+document.getElementById('ins').innerHTML=(D.insights||[]).map(i=>`<li>${esc(i)}</li>`).join('')||'<li>İçgörü yok.</li>';
 
 if(D.trend&&D.trend.length){
-  Plotly.newPlot('trend',[{x:D.trend.map(r=>r.dönem),y:D.trend.map(r=>r.değer),type:'scatter',mode:'lines+markers',
-    name:'Değer',line:{color:C[0],width:3,shape:'spline'},marker:{size:7},fill:'tozeroy',fillcolor:'rgba(37,99,235,.08)'}],
-    Object.assign({},LAY,{title:{text:D.measure+' · '+D.agg+' (dönem)',font:{size:15}},height:340}),cfg);
-} else { off('trend'); }
+  Plotly.newPlot('trend',[{x:D.trend.map(r=>r['dönem']),y:D.trend.map(r=>r['değer']),type:'scatter',mode:'lines+markers',
+    line:{color:PAL[0],width:3,shape:'spline',smoothing:0.5},marker:{size:8,color:'#fff',line:{color:PAL[0],width:2.5}},
+    fill:'tozeroy',fillcolor:'rgba(37,99,235,.08)',hovertemplate:'%{x|%d.%m.%Y}<br><b>%{y:,.2f}</b><extra></extra>'}],
+    merge({title:ttl(D.measure+' · '+D.agg+' (dönem)'),height:330}),cfg);
+} else { hide('trend'); }
 
-if(D.yoy&&D.yoy.some(r=>r['geçen yıl']!==null)){
+if(D.yoy&&D.yoy.some(r=>isNum(r['geçen yıl']))){
   Plotly.newPlot('yoy',[{x:D.yoy.map(r=>r.ay),y:D.yoy.map(r=>r['geçen yıl']),type:'bar',name:'Geçen yıl',marker:{color:'#cbd5e1'}},
-    {x:D.yoy.map(r=>r.ay),y:D.yoy.map(r=>r['bu yıl']),type:'bar',name:'Bu yıl',marker:{color:C[1]}}],
-    Object.assign({},LAY,{title:{text:'Yıllık karşılaştırma',font:{size:15}},barmode:'group',height:320,
-      showlegend:true,legend:{orientation:'h',y:1.12}}),cfg);
-} else { off('yoy'); }
+    {x:D.yoy.map(r=>r.ay),y:D.yoy.map(r=>r['bu yıl']),type:'bar',name:'Bu yıl',marker:{color:PAL[1]}}],
+    merge({title:ttl('Yıllık karşılaştırma (aynı ay)'),barmode:'group',height:320,showlegend:true}),cfg);
+} else { hide('yoy'); }
 
 if(D.histogram&&D.histogram.length){
-  Plotly.newPlot('hist',[{x:D.histogram.map(r=>r.aralık),y:D.histogram.map(r=>r.adet),type:'bar',marker:{color:C[1]}}],
-    Object.assign({},LAY,{title:{text:D.measure+' dağılımı',font:{size:15}},height:320,xaxis:{tickangle:-30}}),cfg);
-} else { off('hist'); }
-
+  Plotly.newPlot('hist',[{x:D.histogram.map(r=>r['aralık']),y:D.histogram.map(r=>r['adet']),type:'bar',marker:{color:PAL[1]},
+    hovertemplate:'%{x}<br>%{y} kayıt<extra></extra>'}],
+    merge({title:ttl(D.measure+' dağılımı'),height:320,xaxis:{tickangle:-30},yaxis:{title:{text:'kayıt sayısı',font:{color:MUTED}}}}),cfg);
+} else { hide('hist'); }
 const rowYoy=document.getElementById('rowYoy');
 if(rowYoy&&!rowYoy.querySelector('.card:not([style*="none"])')) rowYoy.style.display='none';
 
+function showDrill(i,key,cat){
+  const el=document.getElementById('drill'+i);
+  const d=D.sections[i].drill;
+  if(!d||!d.rows||!Object.prototype.hasOwnProperty.call(d.rows,cat)){ el.style.display='none'; return; }
+  const rows=d.rows[cat];
+  el.style.display='';
+  el.innerHTML=`<h2>${esc(cat)} → ${esc(d.sub)} kırılımı</h2><p class='hint'>${esc(key)} = ${esc(cat)} olan kayıtların ${esc(d.sub)} dağılımı.</p><div id='drillChart${i}'></div>`;
+  Plotly.newPlot('drillChart'+i,[{type:'bar',orientation:'h',x:rows.map(r=>r['değer']),y:rows.map(r=>String(r[d.sub])),
+    marker:{color:PAL[1]},text:rows.map(r=>fmt(r['değer'])+(isNum(r['pay %'])?'  ('+pct(r['pay %'])+')':'')),
+    textposition:'outside',cliponaxis:false,hovertemplate:'%{y}<br>%{x:,.2f}<extra></extra>'}],
+    merge({height:Math.max(200,34*rows.length+80),margin:{l:10,r:100,t:20,b:30},yaxis:{autorange:'reversed',automargin:true}}),cfg);
+  el.scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+
 D.sections.forEach((s,i)=>{
-  const key=s.dim, b=s.breakdown, p=s.pareto;
+  const key=s.dim,b=s.breakdown,p=s.pareto;
   if(b&&b.length){
-    Plotly.newPlot('bars'+i,[{x:b.map(r=>r['değer']),y:b.map(r=>r[key]),type:'bar',orientation:'h',marker:{color:C[0]},
-      text:b.map(r=>'%'+Number(r['pay %']).toFixed(0)),textposition:'outside',cliponaxis:false,
-      hovertemplate:'%{y}: %{x:,.2f}<extra></extra>'}],
-      Object.assign({},LAY,{title:{text:key+' · '+D.measure,font:{size:15}},height:Math.max(260,30*b.length+80),
-        margin:{l:150,r:60,t:50,b:30},yaxis:{autorange:'reversed',automargin:true}}),cfg);
-  } else { off('bars'+i); }
+    const gd=document.getElementById('bars'+i);
+    Plotly.newPlot(gd,[{type:'bar',orientation:'h',x:b.map(r=>r['değer']),y:b.map(r=>String(r[key])),
+      marker:{color:b.map(r=>String(r[key]).startsWith('Diğer')?'#cbd5e1':PAL[0])},
+      text:b.map(r=>fmt(r['değer'])+(isNum(r['pay %'])?'  ('+pct(r['pay %'])+')':'')),
+      textposition:'outside',cliponaxis:false,textfont:{color:TXT,size:12},
+      hovertemplate:'%{y}<br>%{x:,.2f}<extra></extra>'}],
+      merge({title:ttl(key+' · '+D.measure),height:Math.max(260,34*b.length+90),margin:{l:10,r:110,t:44,b:30},
+        yaxis:{autorange:'reversed',automargin:true,tickfont:{color:TXT}},xaxis:{rangemode:'tozero'}}),cfg)
+      .then(()=>{gd.on('plotly_click',ev=>showDrill(i,key,String(ev.points[0].y)));});
+  } else { hide('bars'+i); }
   if(p&&p.length){
-    Plotly.newPlot('pareto'+i,[{x:p.map(r=>r[key]),y:p.map(r=>r['değer']),type:'bar',name:'Değer',marker:{color:C[0]}},
-      {x:p.map(r=>r[key]),y:p.map(r=>r['kümülatif %']),type:'scatter',mode:'lines+markers',name:'Kümülatif %',
-       yaxis:'y2',line:{color:C[3],width:3}}],
-      Object.assign({},LAY,{title:{text:'Pareto',font:{size:15}},height:340,showlegend:true,
-        legend:{orientation:'h',y:1.12},yaxis2:{overlaying:'y',side:'right',range:[0,105],title:'%'},
-        xaxis:{tickangle:-30}}),cfg);
-  } else { off('pareto'+i); }
-  if(!(b&&b.length)&&!(p&&p.length)) document.getElementById('sec'+i).style.display='none';
+    Plotly.newPlot('pareto'+i,[{type:'bar',x:p.map(r=>String(r[key])),y:p.map(r=>r['değer']),name:'Değer',marker:{color:PAL[0]}},
+      {type:'scatter',mode:'lines+markers',x:p.map(r=>String(r[key])),y:p.map(r=>r['kümülatif %']),name:'Kümülatif %',
+       yaxis:'y2',line:{color:PAL[3],width:3},marker:{size:6}}],
+      merge({title:ttl('Pareto (kümülatif pay, %80 çizgisi)'),height:340,showlegend:true,xaxis:{tickangle:-30},
+        yaxis2:{overlaying:'y',side:'right',range:[0,105],ticksuffix:'%',showgrid:false,tickfont:{color:MUTED}},
+        shapes:[{type:'line',xref:'paper',x0:0,x1:1,yref:'y2',y0:80,y1:80,line:{color:'#94a3b8',dash:'dot',width:1.5}}]}),cfg);
+  } else { hide('pareto'+i); }
 });
+
+if(D.compare){
+  const c=D.compare, key=c.dim, rows=c.rows;
+  Plotly.newPlot('cmpChart',[{type:'bar',orientation:'h',y:rows.map(r=>String(r[key])),x:rows.map(r=>isNum(r['fark'])?r['fark']:0),
+    marker:{color:rows.map(r=>(r['fark']||0)>=0?'#059669':'#dc2626')},
+    text:rows.map(r=>isNum(r['değişim %'])?((r['değişim %']>0?'+':'')+nf.format(r['değişim %'])+'%'):r['durum']),
+    textposition:'outside',cliponaxis:false,hovertemplate:'%{y}<br>fark: %{x:,.2f}<extra></extra>'}],
+    merge({title:ttl('Fark: '+c.cur_label+' − '+c.prev_label),height:Math.max(260,34*rows.length+90),
+      margin:{l:10,r:90,t:44,b:30},yaxis:{autorange:'reversed',automargin:true},xaxis:{zeroline:true,zerolinewidth:1.5}}),cfg);
+  document.getElementById('cmpTbl').innerHTML=`<table class='t'><tr><th>${esc(key)}</th><th class='num'>${esc(c.prev_label)}</th>`+
+    `<th class='num'>${esc(c.cur_label)}</th><th class='num'>fark</th><th class='num'>değişim</th><th>durum</th></tr>`+
+    rows.map(r=>`<tr><td>${esc(r[key])}</td><td class='num'>${fmt(r['önceki'])}</td><td class='num'>${fmt(r['şimdiki'])}</td>`+
+      `<td class='num'>${fmt(r['fark'])}</td><td class='num'>${isNum(r['değişim %'])?pct(r['değişim %']):'—'}</td><td>${badge(r['durum'])}</td></tr>`).join('')+'</table>';
+} else { hide('cmp'); }
+
+if(D.targets){
+  const t=D.targets, key=t.dim, rows=t.rows, hit=rows.filter(r=>isNum(r['hedef']));
+  Plotly.newPlot('tgtChart',[{type:'bar',orientation:'h',y:rows.map(r=>String(r[key])),x:rows.map(r=>r['gerçekleşen']),
+      name:'Gerçekleşen',marker:{color:PAL[0]},hovertemplate:'%{y}<br>%{x:,.2f}<extra></extra>'},
+    {type:'scatter',mode:'markers',y:hit.map(r=>String(r[key])),x:hit.map(r=>r['hedef']),name:'Hedef',
+      marker:{symbol:'line-ew',size:26,color:'#dc2626',line:{width:3,color:'#dc2626'}},hovertemplate:'hedef: %{x:,.2f}<extra></extra>'}],
+    merge({title:ttl('Gerçekleşen ve hedef'),height:Math.max(260,34*rows.length+90),margin:{l:10,r:90,t:44,b:30},
+      yaxis:{autorange:'reversed',automargin:true},xaxis:{rangemode:'tozero'},barmode:'overlay'}),cfg);
+  document.getElementById('tgtTbl').innerHTML=`<table class='t'><tr><th>${esc(key)}</th><th class='num'>gerçekleşen</th>`+
+    `<th class='num'>hedef</th><th class='num'>gerçekleşme</th></tr>`+
+    rows.map(r=>{const p=r['gerçekleşme %'];const cls=isNum(p)?(p>=100?'ok':'warn'):'';
+      return `<tr><td>${esc(r[key])}</td><td class='num'>${fmt(r['gerçekleşen'])}</td><td class='num'>${fmt(r['hedef'])}</td>`+
+        `<td class='num ${cls}'>${isNum(p)?pct(p):'hedef yok'}</td></tr>`;}).join('')+'</table>';
+} else { hide('tgt'); }
 })();
 """

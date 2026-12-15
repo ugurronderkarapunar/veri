@@ -198,7 +198,7 @@ def standardize_full(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFra
     if any(k != v for k, v in renamed.items()):
         log.append("Kolon adları düzenlendi: " + ", ".join(f"{k} → {v}" for k, v in renamed.items() if k != v))
     for rule in rules.exclude:
-        col = rule["column"]
+        col = renamed.get(rule["column"], rule["column"])  # orijinal ad da yazılabilir
         if col not in out.columns:
             log.append(f"Hariç tutma kuralında '{col}' kolonu bulunamadı; kural atlandı.")
             continue

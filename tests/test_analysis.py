@@ -105,3 +105,10 @@ def test_drill_detail_breaks_first_dim_by_second():
     assert det["sube"]["sub"] == "urun"
     a_rows = {r["urun"]: r["değer"] for r in det["sube"]["rows"]["A"]}
     assert a_rows == {"y": 2.0, "x": 1.0}
+
+
+def test_exclusion_accepts_original_column_name():
+    d = pd.DataFrame({"Şube Adı": ["Ankara", "İzmir"], "Adet": [1, 2]})
+    rules = StandardRules(exclude=[{"column": "Şube Adı", "op": "eq", "value": "Ankara"}])
+    clean, log, stats = standardize_full(d, rules)
+    assert stats["excluded"] == 1 and clean["sube_adi"].tolist() == ["İzmir"]

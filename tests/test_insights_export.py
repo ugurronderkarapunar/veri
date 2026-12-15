@@ -83,7 +83,7 @@ def test_dashboard_html_works_without_date_and_escapes_text():
     assert "cdn.plot.ly" in html_text
     assert "</script>" not in html_text.split("id='data'")[1].split("</script>")[0]
     assert "&lt;b&gt;" in html_text
-    assert "id='trend'" in html_text and "off('trend')" in html_text  # tarih yoksa trend kartı gizlenir
+    assert "hide('trend')" in html_text  # tarih yoksa trend kartı gizlenir (JS)
     assert "A<\\/script>" in html_text  # kategori adı veri içinde güvenle kaçışlanmış
 
 
@@ -98,4 +98,4 @@ def test_dashboard_html_is_light_only_and_has_one_section_per_dimension():
                                   embed_plotly=False)
     assert "prefers-color-scheme" not in html_text  # koyu tema zorlaması yok: grafik yazıları okunur kalır
     assert "id='bars0'" in html_text and "id='bars1'" in html_text
-    assert "color:'#0f172a'" in html_text  # grafik yazı rengi açık temaya sabit
+    assert "TXT='#0f172a'" in html_text  # grafik yazı rengi açık temaya sabit
