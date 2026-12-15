@@ -213,7 +213,8 @@ COUNT_MEASURE = "kayit_sayisi"
 def with_count_measure(df: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
     """Sayısal kolon yoksa (ör. her satır bir izin kaydı) her satırı 1 sayan bir ölçü ekler.
     Dönüş: (veri, eklendi_mi). Sayısal kolon varsa veri değişmeden döner."""
-    if df.select_dtypes("number").columns.size:
+    numeric = [c for c in df.select_dtypes("number").columns if df[c].notna().any()]
+    if numeric:
         return df, False
     out = df.copy()
     out[COUNT_MEASURE] = 1

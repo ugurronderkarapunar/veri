@@ -101,3 +101,14 @@ def test_dashboard_config_roundtrip_with_multiple_dims():
         dashboard_config_from_json('{"dims": "sube"}')
     with pytest.raises(ValueError):
         dashboard_config_from_json('{"bilinmeyen": 1}')
+
+
+def test_with_count_measure_ignores_all_empty_numeric_column():
+    import numpy as np
+    import pandas as pd
+
+    from mlkit.dashboard import COUNT_MEASURE, with_count_measure
+
+    df = pd.DataFrame({"birim": ["A", "B"], "bos_sayi": [np.nan, np.nan]})
+    out, added = with_count_measure(df)
+    assert added and COUNT_MEASURE in out.columns

@@ -35,11 +35,36 @@ def list_sheets(name: str, data: bytes) -> list[str]:
         raise TableLoadError(f"Excel dosyası okunamadı: {exc}") from exc
 
 
+
+def _header_row(head: pd.DataFrame) -> int:
+    """Başlık satırını bulur: çoğu hücresi dolu ve ağırlıklı olarak metin içeren ilk satır.
+    Üstte rapor başlığı gibi tek hücreli satırlar varsa onları atlar. Bulunamazsa 0 döner."""
+    counts = head.notna().sum(axis=1)
+    if counts.empty or counts.max() == 0:
+        return 0
+    best = int(counts.max())
+    for i, filled in enumerate(counts):
+        row = head.iloc[i].dropna()
+        text_share = sum(isinstance(v, str) for v in row) / max(len(row), 1)
+        if filled >= max(2, 0.6 * best) and text_share >= 0.6:
+            return i
+    return 0
+
+
+def _read_excel_table(data: bytes, sheet: str | None) -> pd.DataFrame:
+    """Excel'i okur: başlık satırı üstteyse onu bulur, tamamen boş kolonları atar."""
+    sheet_name = sheet or 0
+    head = pd.read_excel(io.BytesIO(data), sheet_name=sheet_name, header=None, nrows=15)
+    header = _header_row(head)
+    df = pd.read_excel(io.BytesIO(data), sheet_name=sheet_name, header=header)
+    return df.dropna(axis=1, how="all")
+
+
 def read_table(name: str, data: bytes, sheet: str | None = None) -> pd.DataFrame:
     """CSV veya Excel'i DataFrame'e çevirir. CSV kodlaması UTF-8, Türkçe Windows (cp1254) sırasıyla denenir."""
     if is_excel(name):
         try:
-            return pd.read_excel(io.BytesIO(data), sheet_name=sheet or 0)
+            return _read_excel_table(data, sheet)
         except ImportError as exc:
             raise TableLoadError(_engine_message(name)) from exc
         except Exception as exc:
