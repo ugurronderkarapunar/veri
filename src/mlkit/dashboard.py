@@ -3,6 +3,14 @@ from __future__ import annotations
 
 import pandas as pd
 
+ADDITIVE_AGGS = ("toplam", "adet")
+
+
+def is_additive(agg: str) -> bool:
+    """Toplam ve adet, kategoriler arasında toplanabilir; ortalama ve medyan toplanamaz."""
+    return agg in ADDITIVE_AGGS
+
+
 AGGS = {"toplam": "sum", "ortalama": "mean", "adet": "count", "medyan": "median", "en yüksek": "max"}
 PERIODS = {"gün": "D", "hafta": "W-MON", "ay": "MS", "çeyrek": "QS", "yıl": "YS"}
 
@@ -61,7 +69,8 @@ def breakdown(df: pd.DataFrame, dim: str, measure: str, agg: str = "toplam", top
     g = g.sort_values(ascending=False)
     total = g.sum()
     out = pd.DataFrame({dim: g.index, "değer": g.values})
-    out["pay %"] = (out["değer"] / total * 100).round(1) if total else 0.0
+    # Pay yalnızca toplanabilir ölçülerde anlamlı (toplam, adet). Ortalama/medyan için pay hesaplanmaz.
+    out["pay %"] = (out["değer"] / total * 100).round(1) if (total and is_additive(agg)) else float("nan")
     return out.head(top).reset_index(drop=True)
 
 
@@ -90,8 +99,17 @@ def breakdown_grouped(df: pd.DataFrame, dim: str, measure: str, agg: str = "topl
     if len(full) <= top:
         return full
     head = full.iloc[:top].copy()
-    rest = full.iloc[top:]
-    other = {dim: f"Diğer ({len(rest)})", "değer": rest["değer"].sum(), "pay %": round(rest["pay %"].sum(), 1)}
+    rest_cats = full.iloc[top:][dim].tolist()
+    # "Diğer" değeri, kalan kategorilerin satırlarından aynı toplama ile hesaplanır.
+    # Ortalama/medyan için değerlerin toplamı yanlış olurdu.
+    keys = df[dim].astype(object).where(df[dim].notna(), "(boş)").astype(str)
+    rest_rows = pd.to_numeric(df.loc[keys.isin(rest_cats), measure], errors="coerce")
+    if agg == "adet":
+        value = float(rest_rows.count())
+    else:
+        value = float(rest_rows.agg(AGGS[agg])) if rest_rows.notna().any() else float("nan")
+    share = round(full.iloc[top:]["pay %"].sum(), 1) if is_additive(agg) else float("nan")
+    other = {dim: f"Diğer ({len(rest_cats)})", "değer": value, "pay %": share}
     return pd.concat([head, pd.DataFrame([other])], ignore_index=True)
 
 
@@ -125,8 +143,9 @@ def yoy_table(df: pd.DataFrame, date_col: str, measure: str, agg: str = "toplam"
 def pareto(df: pd.DataFrame, dim: str, measure: str, agg: str = "toplam") -> tuple[pd.DataFrame, int]:
     """Kategorilerin kümülatif payı. Döner: (tablo, toplamın %80'ine ulaşmak için gereken kategori sayısı)."""
     full = breakdown(df, dim, measure, agg=agg, top=10**9)
-    if full.empty:
-        return full.assign(**{"kümülatif %": []}), 0
+    if full.empty or not is_additive(agg):
+        # Ortalama/medyanın kümülatif toplamı anlamsız: Pareto yalnızca toplam ve adet için hesaplanır.
+        return full.assign(**{"kümülatif %": float("nan")}), 0
     full = full.copy()
     full["kümülatif %"] = full["pay %"].cumsum().round(1)
     needed = int((full["kümülatif %"].shift(fill_value=0) < 80).sum())

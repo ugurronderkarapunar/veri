@@ -9,6 +9,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 
+import numpy as np
 import pandas as pd
 
 from .parsing import looks_date, looks_numeric_text, parse_dates, parse_number
@@ -34,6 +35,7 @@ class StandardRules:
     computed: dict = field(default_factory=dict)         # yeni kolon adı -> ifade, ör. "net = brut - indirim"
     mask: tuple = ()                                     # KVKK: bu kolonların değerleri takma adla değiştirilir
     descriptions: dict = field(default_factory=dict)     # kolon -> iş anlamı (veri sözlüğü)
+    exclude: list = field(default_factory=list)          # hariç tutma: [{"column","op","value"}], op: eq|neq|contains|not_contains
 
     def to_json(self) -> str:
         d = asdict(self)
@@ -61,6 +63,8 @@ class StandardRules:
         for key in str_list:
             if key in d and not (isinstance(d[key], list) and all(isinstance(v, str) for v in d[key])):
                 raise ValueError(f"'{key}' metinlerden oluşan bir liste olmalı.")
+        if "exclude" in d:
+            _validate_exclude(d["exclude"])
         for key in ("drop_empty_rows", "drop_duplicates"):
             if key in d and not isinstance(d[key], bool):
                 raise ValueError(f"'{key}' true ya da false olmalı.")
@@ -68,7 +72,7 @@ class StandardRules:
                    dates=tuple(d.get("dates", ())), drop_empty_rows=bool(d.get("drop_empty_rows", True)),
                    drop_duplicates=bool(d.get("drop_duplicates", True)),
                    computed=dict(d.get("computed", {})), mask=tuple(d.get("mask", ())),
-                   descriptions=dict(d.get("descriptions", {})))
+                   descriptions=dict(d.get("descriptions", {})), exclude=list(d.get("exclude", [])))
 
 
 def propose_rules(df: pd.DataFrame) -> StandardRules:
@@ -88,6 +92,16 @@ def propose_rules(df: pd.DataFrame) -> StandardRules:
     return StandardRules(rename=rename, numeric=tuple(numeric), dates=tuple(dates))
 
 
+def _map_unique(series: pd.Series, func) -> pd.Series:
+    """Her farklı değeri yalnızca bir kez çevirir (satır satır çevirmekten çok daha hızlı)."""
+    uniq = pd.Series(series.dropna().unique(), dtype=object)
+    if uniq.empty:
+        return pd.Series(np.nan, index=series.index, dtype=float)
+    converted = func(uniq) if func is parse_dates else uniq.map(func)
+    mapping = dict(zip(uniq, converted, strict=True))
+    return series.map(mapping)
+
+
 def _unique_names(names: list[str]) -> list[str]:
     seen: dict[str, int] = {}
     out = []
@@ -101,6 +115,35 @@ def _unique_names(names: list[str]) -> list[str]:
     return out
 
 
+EXCLUDE_OPS = ("eq", "neq", "contains", "not_contains")
+
+
+def _validate_exclude(rules) -> None:
+    """Hariç tutma kuralları: her biri {'column': metin, 'op': EXCLUDE_OPS'tan, 'value': metin}."""
+    if not isinstance(rules, list):
+        raise ValueError("'exclude' bir liste olmalı.")
+    for rule in rules:
+        if not isinstance(rule, dict) or set(rule) != {"column", "op", "value"}:
+            raise ValueError("Her hariç tutma kuralı 'column', 'op' ve 'value' alanlarını içermeli.")
+        if not all(isinstance(rule[k], str) for k in ("column", "op", "value")):
+            raise ValueError("Hariç tutma kuralının alanları metin olmalı.")
+        if rule["op"] not in EXCLUDE_OPS:
+            raise ValueError(f"Bilinmeyen hariç tutma işlemi: {rule['op']} (geçerli: {', '.join(EXCLUDE_OPS)})")
+
+
+def _exclusion_mask(series: pd.Series, op: str, value: str) -> pd.Series:
+    """Hangi satırların çıkarılacağını döndürür. Büyük/küçük harf ve baştaki-sondaki boşluk yok sayılır."""
+    text = series.map(lambda v: "" if pd.isna(v) else str(v).strip().lower())
+    target = value.strip().lower()
+    if op == "eq":
+        return text == target
+    if op == "neq":
+        return text != target
+    if op == "contains":
+        return text.str.contains(target, regex=False)
+    return ~text.str.contains(target, regex=False)  # not_contains
+
+
 def standardize(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFrame, list[str]]:
     """Kuralları uygular. Döner: (temiz tablo, işlem günlüğü)."""
     clean, log, _ = standardize_full(df, rules)
@@ -110,7 +153,7 @@ def standardize(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFrame, l
 def standardize_full(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFrame, list[str], dict]:
     """Kalite puanı ve raporlar için sayılarla birlikte standartlaştırma. stats: total, dropped, unparsed, masked."""
     log: list[str] = []
-    stats = {"total": len(df), "dropped": 0, "unparsed": 0, "masked": 0}
+    stats = {"total": len(df), "dropped": 0, "unparsed": 0, "masked": 0, "excluded": 0}
     out = df.copy()
     if rules.drop_empty_rows:
         before = len(out)
@@ -123,7 +166,7 @@ def standardize_full(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFra
     for col in rules.numeric:
         if col not in out.columns:
             continue
-        parsed = out[col].map(parse_number)
+        parsed = _map_unique(out[col], parse_number)
         lost = int((out[col].notna() & parsed.isna()).sum())
         stats["unparsed"] += lost
         out[col] = parsed.astype(float)
@@ -134,7 +177,7 @@ def standardize_full(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFra
     for col in rules.dates:
         if col not in out.columns:
             continue
-        parsed = parse_dates(out[col])
+        parsed = _map_unique(out[col], parse_dates)
         lost = int((out[col].notna() & parsed.isna()).sum())
         stats["unparsed"] += lost
         out[col] = parsed
@@ -154,6 +197,16 @@ def standardize_full(df: pd.DataFrame, rules: StandardRules) -> tuple[pd.DataFra
     out = out.rename(columns=renamed)
     if any(k != v for k, v in renamed.items()):
         log.append("Kolon adları düzenlendi: " + ", ".join(f"{k} → {v}" for k, v in renamed.items() if k != v))
+    for rule in rules.exclude:
+        col = rule["column"]
+        if col not in out.columns:
+            log.append(f"Hariç tutma kuralında '{col}' kolonu bulunamadı; kural atlandı.")
+            continue
+        drop = _exclusion_mask(out[col], rule["op"], rule["value"])
+        removed = int(drop.sum())
+        out = out[~drop]
+        stats["excluded"] += removed
+        log.append(f"Hariç tutma: '{col}' {rule['op']} '{rule['value']}' → {removed} satır çıkarıldı.")
     mask_cols = [renamed.get(c, c) for c in rules.mask if c in renamed]
     for col in mask_cols:
         out[col] = out[col].map(lambda v: "" if pd.isna(v) else "M-" + hashlib.sha256(str(v).encode("utf-8")).hexdigest()[:8])
